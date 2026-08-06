@@ -23,6 +23,7 @@ from app.modules.audit import service as audit_service
 from app.modules.audit.models import AuditAction
 from app.modules.catalog.models import Product, ProductCategory
 from app.modules.decisioning.service import score_catalog
+from app.modules.generation.enums import PostType
 from app.modules.generation.models import Campaign, CampaignOrigin, CampaignStatus, DraftOrigin
 from app.modules.generation.service import DraftRequest, create_draft
 from app.modules.integrations.llm import LLMClient, LLMError
@@ -43,6 +44,8 @@ class CampaignPrompt:
     ends_on: date | None = None
     #: Bias product selection, e.g. a bourbon series.
     focus_category: ProductCategory | None = None
+    #: Operator-selected format override for this prompted series.
+    post_type: PostType | None = None
     target_platforms: list[str] | None = None
 
 
@@ -105,6 +108,7 @@ async def create_campaign_from_prompt(
                     product_id=product.id if product else None,
                     origin=DraftOrigin.PROMPTED,
                     campaign_id=campaign.id,
+                    post_type=prompt.post_type,
                     operator_brief=_brief_for(prompt, index),
                     target_platforms=prompt.target_platforms,
                 ),
@@ -130,6 +134,7 @@ async def create_campaign_from_prompt(
             "requested": prompt.post_count,
             "created": len(draft_ids),
             "prompt": prompt.prompt_text[:500],
+            "post_type": prompt.post_type.value if prompt.post_type else None,
         },
     )
     await session.commit()

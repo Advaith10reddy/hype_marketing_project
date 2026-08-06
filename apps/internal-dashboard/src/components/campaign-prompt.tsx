@@ -1,6 +1,6 @@
 "use client";
 
-import { queryKeys } from "@pourcast/api-client";
+import { queryKeys, type PostType } from "@pourcast/api-client";
 import {
   Alert,
   Button,
@@ -29,6 +29,14 @@ import { useApiClient } from "@/lib/api";
 import { QueryError } from "./query-error";
 
 const CATEGORIES = ["", "wine", "whiskey", "tequila", "vodka", "beer", "rum", "gin"];
+const POST_TYPES: readonly (readonly [PostType | "", string])[] = [
+  ["", "Auto format"],
+  ["single_image", "Single image"],
+  ["carousel", "Carousel"],
+  ["video", "Video"],
+  ["reel", "Reel"],
+  ["story", "Story"],
+] as const;
 
 export function CampaignPrompt() {
   const api = useApiClient();
@@ -37,6 +45,7 @@ export function CampaignPrompt() {
   const [promptText, setPromptText] = useState("");
   const [postCount, setPostCount] = useState(3);
   const [focusCategory, setFocusCategory] = useState("");
+  const [postType, setPostType] = useState<PostType | "">("");
   const [notice, setNotice] = useState<string | null>(null);
 
   const campaigns = useQuery({
@@ -51,6 +60,7 @@ export function CampaignPrompt() {
         prompt_text: promptText,
         post_count: postCount,
         focus_category: focusCategory || undefined,
+        post_type: postType || undefined,
       }),
     onSuccess: (result) => {
       const failures = result.failures ?? [];
@@ -60,6 +70,7 @@ export function CampaignPrompt() {
       );
       setName("");
       setPromptText("");
+      setPostType("");
       void queryClient.invalidateQueries({ queryKey: queryKeys.campaigns });
       void queryClient.invalidateQueries({ queryKey: ["post-drafts"] });
     },
@@ -118,6 +129,19 @@ export function CampaignPrompt() {
               {CATEGORIES.map((value) => (
                 <option key={value || "any"} value={value}>
                   {value || "Any category"}
+                </option>
+              ))}
+            </Select>
+          </Field>
+
+          <Field label="Format override" className="w-56">
+            <Select
+              value={postType}
+              onChange={(event) => setPostType(event.target.value as PostType | "")}
+            >
+              {POST_TYPES.map(([value, label]) => (
+                <option key={value || "auto"} value={value}>
+                  {label}
                 </option>
               ))}
             </Select>

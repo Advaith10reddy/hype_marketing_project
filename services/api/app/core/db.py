@@ -80,9 +80,7 @@ def get_engine() -> AsyncEngine:
     settings = get_settings()
     url = settings.sqlalchemy_url
     if not url:
-        raise RuntimeError(
-            "No database configured: set DATABASE_URL, or CLOUD_SQL_CONNECTION_NAME + DB_* vars"
-        )
+        raise RuntimeError("No database configured: set DATABASE_URL")
     return create_async_engine(
         url,
         pool_pre_ping=True,

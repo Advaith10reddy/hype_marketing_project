@@ -1683,6 +1683,7 @@ export interface components {
              * @default 3
              */
             post_count: number;
+            post_type?: components["schemas"]["PostType"] | null;
             /** Prompt Text */
             prompt_text: string;
             /** Starts On */
@@ -2607,6 +2608,8 @@ export interface components {
             asset_ids: unknown[];
             /** Campaign Id */
             campaign_id: string | null;
+            /** Automation Key */
+            automation_key: string | null;
             /** Caption */
             caption: string;
             /** Compliance Report */

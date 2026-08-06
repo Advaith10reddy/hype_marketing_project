@@ -38,6 +38,7 @@ import type {
   PlatformAccount,
   PlatformAccountUpdate,
   PostDraft,
+  PostType,
   ProductImportResult,
   PublishJob,
   ProductListItem,
@@ -269,6 +270,7 @@ export function createApiClient(options: ApiClientOptions) {
       prompt_text: string;
       post_count: number;
       focus_category?: string;
+      post_type?: PostType;
       starts_on?: string;
     }) => request<CampaignPromptResponse>("/campaigns/prompt", { method: "POST", body }),
 

@@ -64,18 +64,17 @@ def test_dev_bypass_needs_both_the_flag_and_local_env() -> None:
     assert Settings(**DEPLOYED_BASE).dev_bypass_enabled is False
 
 
-def test_cloud_sql_socket_url_is_built_when_no_database_url_is_given() -> None:
-    settings = Settings(
-        **{**DEPLOYED_BASE, "database_url": None},
-        cloud_sql_connection_name="proj:us-central1:pourcast",
-        db_user="pourcast",
-        db_password="p@ss word",
-        db_name="pourcast",
-    )
+def test_database_url_is_required_outside_local() -> None:
+    with pytest.raises(ValidationError, match="DATABASE_URL"):
+        Settings(**{**DEPLOYED_BASE, "database_url": None})
 
-    assert settings.sqlalchemy_url == (
-        "postgresql+asyncpg://pourcast:p%40ss+word@/pourcast?host=/cloudsql/proj:us-central1:pourcast"
-    )
+
+def test_generation_cadence_defaults_to_two_daily_and_one_weekly_video() -> None:
+    settings = Settings(env="local")
+
+    assert settings.daily_draft_count == 2
+    assert settings.weekly_video_count == 1
+    assert settings.weekly_video_weekday == 6
 
 
 def test_cors_origins_accept_a_comma_separated_string() -> None:

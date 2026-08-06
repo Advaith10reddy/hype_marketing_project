@@ -1,11 +1,11 @@
 variable "project_id" {
   type        = string
-  description = "Client-owned GCP project id (05-OWNERSHIP-AND-HANDOVER.md: the client owns the infrastructure)."
+  description = "Client-owned GCP project id."
 }
 
 variable "region" {
   type        = string
-  description = "Region for Cloud Run, Cloud SQL, Tasks, and Scheduler."
+  description = "Region for Cloud Run, Vertex AI, Tasks, and Scheduler."
   default     = "us-central1"
 }
 
@@ -21,31 +21,24 @@ variable "env" {
 
 variable "api_image" {
   type        = string
-  description = "Fully-qualified backend image, e.g. us-central1-docker.pkg.dev/<project>/pourcast/api:<sha>. CI updates this on every deploy."
+  description = "Fully-qualified backend image, e.g. us-central1-docker.pkg.dev/<project>/pourcast/api:<sha>."
   default     = ""
 }
 
-variable "db_tier" {
+variable "database_url_available" {
   type        = string
-  description = "Cloud SQL machine tier. db-f1-micro is fine for staging; size production to the workload."
-  default     = "db-f1-micro"
-}
+  description = "Set to true after adding a version to the pourcast-database-url-<env> secret."
+  default     = "false"
 
-variable "db_availability_type" {
-  type        = string
-  description = "ZONAL or REGIONAL. Use REGIONAL in production."
-  default     = "ZONAL"
-}
-
-variable "db_deletion_protection" {
-  type        = bool
-  description = "Block accidental deletion of the database instance."
-  default     = true
+  validation {
+    condition     = contains(["true", "false"], var.database_url_available)
+    error_message = "database_url_available must be true or false."
+  }
 }
 
 variable "cdn_domain" {
   type        = string
-  description = "Domain serving media through Cloud CDN (must be client-owned or transferable — Meta/TikTok pull media from these URLs). Empty disables the load balancer and serves media from the bucket directly."
+  description = "Domain serving media through Cloud CDN. Empty serves media from the bucket directly."
   default     = ""
 }
 
@@ -57,19 +50,19 @@ variable "auth_jwks_url" {
 
 variable "auth_issuer" {
   type        = string
-  description = "Expected `iss` claim."
+  description = "Expected iss claim."
   default     = ""
 }
 
 variable "auth_audience" {
   type        = string
-  description = "Expected `aud` claim; must match the Clerk JWT template's audience."
+  description = "Expected aud claim."
   default     = "pourcast-api"
 }
 
 variable "events_provider" {
   type        = string
-  description = "Local-events provider: ticketmaster, eventbrite, or none (Phase 1)."
+  description = "Local-events provider: ticketmaster, eventbrite, or none."
   default     = "none"
 
   validation {
@@ -80,46 +73,73 @@ variable "events_provider" {
 
 variable "events_api_key_available" {
   type        = string
-  description = <<-EOT
-    Set to true only after adding a version to the pourcast-events-api-key-<env> secret. Cloud Run
-    cannot start a revision that references a secret with no versions, so the env var stays unwired
-    until the key actually exists.
-  EOT
+  description = "Set to true only after adding a version to the pourcast-events-api-key-<env> secret."
   default     = "false"
+
+  validation {
+    condition     = contains(["true", "false"], var.events_api_key_available)
+    error_message = "events_api_key_available must be true or false."
+  }
 }
 
-variable "events_refresh_schedule" {
+variable "vertex_ai_location" {
   type        = string
-  description = "Cron for the daily local-events refresh, in the schedule's time zone."
-  default     = "0 9 * * *"
+  description = "Vertex AI location for Gemini/Imagen/Veo."
+  default     = "us-central1"
 }
 
-variable "llm_api_key_available" {
+variable "vertex_ai_gemini_model" {
   type        = string
-  description = <<-EOT
-    Set to true only after adding a version to the pourcast-llm-api-key-<env> secret. Cloud Run
-    cannot start a revision referencing a secret with no versions. Until then generation falls back
-    to the deterministic fake client, which produces drafts but not real copy.
-  EOT
-  default     = "false"
+  description = "Gemini model id for copy generation."
+  default     = "gemini-2.5-flash"
 }
 
-variable "llm_model" {
+variable "vertex_ai_image_model" {
   type        = string
-  description = "Model id for content generation (Phase 2)."
-  default     = "gpt-4o-mini"
+  description = "Imagen model id for generated images."
+  default     = "imagen-3.0-generate-002"
+}
+
+variable "vertex_ai_video_model" {
+  type        = string
+  description = "Veo model id for generated videos."
+  default     = "veo-2.0-generate-001"
+}
+
+variable "daily_draft_count" {
+  type        = number
+  description = "Auto drafts per organization per day."
+  default     = 2
+}
+
+variable "weekly_video_count" {
+  type        = number
+  description = "Auto video drafts per organization per ISO week."
+  default     = 1
+}
+
+variable "weekly_video_weekday" {
+  type        = number
+  description = "Weekday to force the weekly auto video slot. Monday=0, Sunday=6."
+  default     = 6
 }
 
 variable "plan_day_schedule" {
   type        = string
-  description = "Cron for the daily 'plan the day' generation run, in the schedule's time zone."
+  description = "Cron for the daily plan-day generation run."
   default     = "30 6 * * *"
 }
 
 variable "dispatch_schedule" {
   type        = string
-  description = "Cron for the publish tick. Every 15 minutes keeps scheduled posts close to their slot."
+  description = "Cron for the publish tick."
   default     = "*/15 * * * *"
+}
+
+variable "events_refresh_schedule" {
+  type        = string
+  description = "Cron for the daily local-events refresh."
+  default     = "0 9 * * *"
 }
 
 variable "token_refresh_schedule" {
@@ -130,7 +150,7 @@ variable "token_refresh_schedule" {
 
 variable "insights_schedule" {
   type        = string
-  description = "Cron for engagement collection. Every four hours covers the 1h/24h/7d readings."
+  description = "Cron for engagement collection."
   default     = "15 */4 * * *"
 }
 
@@ -148,40 +168,37 @@ variable "comment_analysis_schedule" {
 
 variable "rollup_schedule" {
   type        = string
-  description = "Cron for the performance rollup job (Phase 6). Nightly is plenty — these are 90-day averages."
+  description = "Cron for the performance rollup job."
   default     = "30 3 * * *"
 }
 
 variable "optimization_schedule" {
   type        = string
-  description = <<-EOT
-    Cron for refreshing the scoring adjustments and learned prompt guidance. Runs after the rollups and
-    before the morning planning run, so a day's planning uses that morning's figures.
-  EOT
+  description = "Cron for refreshing scoring adjustments and learned prompt guidance."
   default     = "0 4 * * *"
 }
 
 variable "reply_draft_schedule" {
   type        = string
-  description = "Cron for drafting suggested comment replies. Suggestions only; a human sends them."
+  description = "Cron for drafting suggested comment replies."
   default     = "20 */6 * * *"
 }
 
 variable "media_base_url" {
   type        = string
-  description = "Public base URL media is served from (the CDN domain). Empty serves from the bucket."
+  description = "Public base URL media is served from. Empty serves from the bucket."
   default     = ""
 }
 
 variable "cors_origins" {
   type        = list(string)
-  description = "Vercel origins allowed to call the API (the two dashboards)."
+  description = "Vercel origins allowed to call the API."
   default     = []
 }
 
 variable "min_instances" {
   type        = number
-  description = "Cloud Run minimum instances. 1 in production avoids cold starts on scheduled jobs."
+  description = "Cloud Run minimum instances."
   default     = 0
 }
 

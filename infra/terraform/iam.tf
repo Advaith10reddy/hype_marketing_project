@@ -18,12 +18,6 @@ resource "google_service_account" "worker" {
   depends_on = [google_project_service.required]
 }
 
-resource "google_project_iam_member" "api_cloudsql_client" {
-  project = var.project_id
-  role    = "roles/cloudsql.client"
-  member  = "serviceAccount:${google_service_account.api.email}"
-}
-
 resource "google_project_iam_member" "api_log_writer" {
   project = var.project_id
   role    = "roles/logging.logWriter"
@@ -40,6 +34,12 @@ resource "google_project_iam_member" "api_error_reporter" {
 resource "google_project_iam_member" "api_tasks_enqueuer" {
   project = var.project_id
   role    = "roles/cloudtasks.enqueuer"
+  member  = "serviceAccount:${google_service_account.api.email}"
+}
+
+resource "google_project_iam_member" "api_vertex_user" {
+  project = var.project_id
+  role    = "roles/aiplatform.user"
   member  = "serviceAccount:${google_service_account.api.email}"
 }
 

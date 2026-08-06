@@ -67,6 +67,7 @@ class DraftRequest:
     engagement_type: EngagementType | None = None
     origin: DraftOrigin = DraftOrigin.AUTO
     campaign_id: uuid.UUID | None = None
+    automation_key: str | None = None
     operator_brief: str | None = None
     target_platforms: list[str] | None = None
 
@@ -308,6 +309,7 @@ async def create_draft(
     draft = PostDraft(
         organization_id=organization.id,
         campaign_id=request.campaign_id,
+        automation_key=request.automation_key,
         origin=request.origin,
         theme_id=theme.id if theme else None,
         target_date=request.target_date,
@@ -349,10 +351,21 @@ async def create_auto_draft(
     organization: Organization,
     llm: LLMClient,
     target_date: date,
+    *,
+    post_type: PostType | None = None,
+    automation_key: str | None = None,
 ) -> PostDraft:
     """What the daily job runs: decide, generate, persist."""
     return await create_draft(
-        session, organization, llm, DraftRequest(target_date=target_date, origin=DraftOrigin.AUTO)
+        session,
+        organization,
+        llm,
+        DraftRequest(
+            target_date=target_date,
+            origin=DraftOrigin.AUTO,
+            post_type=post_type,
+            automation_key=automation_key,
+        ),
     )
 
 

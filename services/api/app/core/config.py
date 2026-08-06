@@ -1,7 +1,7 @@
-"""The single configuration surface. Everything comes from the environment; nothing is hard-coded.
+"""Configuration surface for the API service.
 
-Real values live in the client's Secret Manager and are injected as env vars at deploy time
-(see `05-OWNERSHIP-AND-HANDOVER.md` — no agency-only secrets, ever).
+Everything comes from the environment. Local defaults are intentionally lightweight; deployed
+environments fail fast when security-critical settings are missing.
 """
 
 from __future__ import annotations
@@ -11,13 +11,12 @@ import binascii
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated, Any
-from urllib.parse import quote_plus
 
 from pydantic import Field, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-# A publicly-known key so `docker compose up` and the test suite work with zero setup. It is rejected
-# outside ENV=local, which is the only thing that makes it safe.
+# A publicly-known key so local development and tests work with zero setup. It is rejected outside
+# ENV=local, which is the only thing that makes it safe.
 LOCAL_DEV_KEK = "bG9jYWwtZGV2LWtleS1kby1ub3QtdXNlLWluLXByb2Q="
 
 
@@ -41,12 +40,8 @@ class Settings(BaseSettings):
     version: str = "0.1.0"
 
     # --- Database ---------------------------------------------------------
-    # Either a full DATABASE_URL (local, CI, proxy) or the Cloud SQL socket triplet (Cloud Run).
+    # Supabase/Postgres connection string. Local and CI may still use SQLite URLs.
     database_url: str | None = None
-    cloud_sql_connection_name: str | None = None
-    db_user: str = "pourcast"
-    db_password: str = ""
-    db_name: str = "pourcast"
     db_pool_size: int = 5
     db_max_overflow: int = 5
 
@@ -56,7 +51,6 @@ class Settings(BaseSettings):
     auth_audience: str | None = None
     auth_jwks_cache_seconds: int = 600
     auth_leeway_seconds: int = 30
-    # Local-only escape hatch: accept `Bearer dev:<auth_provider_id>`. Blocked outside ENV=local.
     auth_dev_bypass: bool = False
 
     # --- Crypto -----------------------------------------------------------
@@ -70,60 +64,49 @@ class Settings(BaseSettings):
     tasks_queue_publish: str = "pourcast-publish"
     tasks_queue_insights: str = "pourcast-insights"
     tasks_queue_generate: str = "pourcast-generate"
-    # Service account whose OIDC tokens may call /workers/*, and the audience those tokens carry.
     worker_service_account: str | None = None
     worker_oidc_audience: str | None = None
 
     # --- Media storage ----------------------------------------------------
-    # Public base URL media is served from (CDN domain, or the bucket's public endpoint). Platforms
-    # pull creative from these URLs, so they must be reachable from the open internet.
     media_base_url: str | None = None
-    # Local dev only: where uploads land when there is no GCS bucket configured.
     media_local_dir: str = "var/media"
 
-    # --- Events (Phase 1) -------------------------------------------------
-    # ticketmaster | eventbrite | none
+    # --- Events -----------------------------------------------------------
     events_provider: str = "none"
     ticketmaster_api_key: str | None = None
     eventbrite_api_key: str | None = None
     events_radius_km: int = 40
     events_window_days: int = 30
 
-    # --- LLM (Phase 2) ----------------------------------------------------
-    # Provider is swappable behind LLMClient; with no key the fake client keeps the pipeline working.
-    llm_api_key: str | None = None
-    llm_model: str = "gpt-4o-mini"
+    # --- Vertex AI --------------------------------------------------------
+    vertex_ai_location: str = "us-central1"
+    vertex_ai_gemini_model: str = "gemini-2.5-flash"
+    vertex_ai_image_model: str = "imagen-3.0-generate-002"
+    vertex_ai_video_model: str = "veo-2.0-generate-001"
+    vertex_output_bucket: str | None = None
     llm_temperature: float = 0.7
-    # Templated branded creatives (Bannerbear-style). Optional; without it drafts use library assets.
     creative_renderer_api_key: str | None = None
     creative_renderer_url: str | None = None
 
-    # --- Publishing (Phase 4) ---------------------------------------------
-    # Centralised so a Graph API version bump is one config change, never a code search
-    # (`04-EXTERNAL-INTEGRATIONS.md`: do not hard-code a version string in an evergreen way).
+    # --- Publishing -------------------------------------------------------
     meta_api_version: str = "v21.0"
     meta_app_id: str | None = None
     meta_app_secret: str | None = None
     tiktok_client_key: str | None = None
     tiktok_client_secret: str | None = None
     tiktok_api_base: str = "https://open.tiktokapis.com"
-    #: Safety default: publishing starts as a dry run everywhere and is switched on deliberately,
-    #: per account, after the formats have been verified (`PHASE-4` gotchas: go live gradually).
     publish_dry_run_default: bool = True
-    #: Meta's documented ceiling is 100 API-published posts per rolling 24h per account.
     meta_daily_post_limit: int = 100
     meta_hourly_post_limit: int = 25
-    #: How long before a scheduled job is considered abandoned rather than late.
     publish_max_attempts: int = 5
 
-    # --- Generation defaults ----------------------------------------------
-    # How many auto drafts the daily job produces per organization.
-    daily_draft_count: int = 1
-    # How far ahead the daily job plans.
+    # --- Generation defaults ---------------------------------------------
+    daily_draft_count: int = 2
     daily_draft_lead_days: int = 1
+    weekly_video_count: int = 1
+    weekly_video_weekday: int = Field(default=6, ge=0, le=6)
 
     # --- HTTP -------------------------------------------------------------
-    # NoDecode: take the raw env string and split it ourselves rather than requiring JSON.
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     @field_validator("cors_origins", mode="before")
@@ -149,14 +132,12 @@ class Settings(BaseSettings):
         if self.env is Environment.LOCAL:
             return self
 
-        # Everything below is a deployment-safety guard: these misconfigurations are the kind that
-        # look fine until they quietly authenticate the wrong person.
         if self.auth_dev_bypass:
             raise ValueError(f"AUTH_DEV_BYPASS must be false when ENV={self.env}")
         if self.encryption_key == LOCAL_DEV_KEK:
             raise ValueError(
-                f"ENCRYPTION_KEY is the public local development key; ENV={self.env} needs a real KEK "
-                "from Secret Manager"
+                f"ENCRYPTION_KEY is the public local development key; ENV={self.env} needs a real "
+                "KEK from Secret Manager"
             )
         missing = [
             name
@@ -172,26 +153,14 @@ class Settings(BaseSettings):
                 f"Missing required auth settings for ENV={self.env}: {', '.join(missing)}"
             )
         if not self.sqlalchemy_url:
-            raise ValueError(
-                "Set DATABASE_URL, or CLOUD_SQL_CONNECTION_NAME + DB_USER/DB_PASSWORD/DB_NAME"
-            )
+            raise ValueError("Set DATABASE_URL")
         return self
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def sqlalchemy_url(self) -> str:
-        """Async SQLAlchemy URL, preferring an explicit DATABASE_URL over the Cloud SQL socket."""
-        if self.database_url:
-            return self.database_url
-        if self.cloud_sql_connection_name:
-            # asyncpg treats a `host` starting with `/` as a unix socket directory — this is the
-            # socket Cloud Run mounts for us, which is the managed Auth Proxy path.
-            socket_dir = f"/cloudsql/{self.cloud_sql_connection_name}"
-            return (
-                f"postgresql+asyncpg://{quote_plus(self.db_user)}:{quote_plus(self.db_password)}"
-                f"@/{self.db_name}?host={socket_dir}"
-            )
-        return ""
+        """Async SQLAlchemy URL."""
+        return self.database_url or ""
 
     @property
     def is_local(self) -> bool:
@@ -199,7 +168,6 @@ class Settings(BaseSettings):
 
     @property
     def dev_bypass_enabled(self) -> bool:
-        """Dev tokens require BOTH the flag and ENV=local — never one or the other."""
         return self.auth_dev_bypass and self.is_local
 
 

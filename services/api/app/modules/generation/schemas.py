@@ -22,6 +22,7 @@ class PostDraftRead(BaseModel):
     id: UUID
     organization_id: UUID
     campaign_id: UUID | None
+    automation_key: str | None
     origin: DraftOrigin
     theme_id: UUID | None
     target_date: date

@@ -743,6 +743,16 @@
             "title": "Post Count",
             "type": "integer"
           },
+          "post_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PostType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "prompt_text": {
             "maxLength": 4000,
             "minLength": 1,
@@ -3266,6 +3276,17 @@
             ],
             "title": "Campaign Id"
           },
+          "automation_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Automation Key"
+          },
           "caption": {
             "title": "Caption",
             "type": "string"
@@ -3385,6 +3406,7 @@
           "id",
           "organization_id",
           "campaign_id",
+          "automation_key",
           "origin",
           "theme_id",
           "target_date",

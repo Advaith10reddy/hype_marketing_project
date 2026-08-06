@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.approvals.models import ApprovalDecision, ApprovalStage
 from app.modules.audit.models import AuditAction
-from app.modules.generation.enums import EngagementType
+from app.modules.generation.enums import EngagementType, PostType
 
 
 class ApprovalRead(BaseModel):
@@ -83,6 +83,7 @@ class CampaignPromptRequest(BaseModel):
     starts_on: date | None = None
     ends_on: date | None = None
     focus_category: str | None = None
+    post_type: PostType | None = None
     target_platforms: list[str] | None = None
 
 

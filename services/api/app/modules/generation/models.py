@@ -14,7 +14,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Uuid
 
@@ -95,6 +95,7 @@ class PostDraft(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         Index("ix_post_drafts_org_status", "organization_id", "status"),
         Index("ix_post_drafts_org_target_date", "organization_id", "target_date"),
+        UniqueConstraint("organization_id", "automation_key", name="uq_post_drafts_org_auto_key"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -106,6 +107,7 @@ class PostDraft(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     campaign_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("campaigns.id", ondelete="SET NULL"), index=True
     )
+    automation_key: Mapped[str | None] = mapped_column(String(120))
     # auto = the daily engine; prompted = a human described what they wanted.
     origin: Mapped[DraftOrigin] = mapped_column(
         pg_enum(DraftOrigin, "draft_origin"), nullable=False, default=DraftOrigin.AUTO

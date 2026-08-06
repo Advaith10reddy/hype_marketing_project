@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.models import AssetSource, Organization, OrgSettings, RightsStatus
 from app.modules.assets.schemas import AssetRegister
 from app.modules.assets.service import register_asset
@@ -37,6 +38,7 @@ from app.modules.integrations.llm import (
     LLMError,
     _parse_post,
 )
+from app.workers.router import plan_day_worker
 from tests.factories import add_sales, add_snapshot, make_product
 
 MONDAY = date(2026, 5, 4)
@@ -496,3 +498,28 @@ async def test_drafts_are_scoped_to_their_own_organization(
             FakeLLMClient(),
             DraftRequest(target_date=MONDAY, product_id=theirs.id),
         )
+
+
+async def test_plan_day_creates_two_daily_drafts_and_one_weekly_video_idempotently(
+    session: AsyncSession, organization: Organization, org_settings: OrgSettings
+) -> None:
+    from app.modules.generation.models import PostDraft
+
+    sunday = date(2026, 5, 10)
+    settings = Settings(env="local", database_url="sqlite+aiosqlite:///:memory:")
+    await seed_themes(session, organization.id)
+    product = await make_product(session, organization.id, sku="VID-1", name="Sunday Feature")
+    await add_snapshot(session, product, stock=50)
+
+    first = await plan_day_worker({"email": "test"}, session, settings, target_date=sunday)
+    second = await plan_day_worker({"email": "test"}, session, settings, target_date=sunday)
+
+    drafts = (await session.execute(select(PostDraft))).scalars().all()
+    assert first.outcomes[0].drafts_created == 2
+    assert second.outcomes[0].drafts_created == 0
+    assert len(drafts) == 2
+    assert sum(draft.post_type is PostType.VIDEO for draft in drafts) == 1
+    assert {draft.automation_key for draft in drafts} == {
+        "auto:2026-05-10:slot:1",
+        "auto:2026-05-10:slot:2",
+    }

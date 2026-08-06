@@ -191,7 +191,7 @@ async def suggest_reply(
         session,
         organization,
         comment_id,
-        get_llm_client(settings),
+        get_llm_client(settings, session=session, organization_id=organization.id),
         actor_user_id=principal.user_id,
         regenerate=regenerate,
     )

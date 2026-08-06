@@ -189,7 +189,11 @@ async def regenerate(
 ) -> PostDraftRead:
     draft = await generation_service.get_draft(session, organization_id, draft_id)
     updated = await service.regenerate(
-        session, draft, principal, get_llm_client(settings), feedback=payload.feedback
+        session,
+        draft,
+        principal,
+        get_llm_client(settings, session=session, organization_id=organization_id),
+        feedback=payload.feedback,
     )
     return PostDraftRead.model_validate(updated)
 
@@ -287,7 +291,7 @@ async def prompt_campaign(
     result = await campaigns_service.create_campaign_from_prompt(
         session,
         organization,
-        get_llm_client(settings),
+        get_llm_client(settings, session=session, organization_id=organization.id),
         CampaignPrompt(
             name=payload.name,
             prompt_text=payload.prompt_text,
@@ -295,6 +299,7 @@ async def prompt_campaign(
             starts_on=payload.starts_on,
             ends_on=payload.ends_on,
             focus_category=focus_category,
+            post_type=payload.post_type,
             target_platforms=payload.target_platforms,
         ),
         actor_user_id=principal.user_id,

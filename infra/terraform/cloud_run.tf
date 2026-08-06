@@ -2,22 +2,13 @@
  * Cloud Run: the API service, plus migration and seed jobs that run the same image.
  *
  * The service is publicly reachable because the two Vercel dashboards call it from the browser.
- * `/workers/*` is protected inside the application by OIDC verification against the worker service
- * account (`app/core/worker_auth.py`) — that is the security boundary, not network reachability.
+ * Worker endpoints are protected inside the application by Google OIDC verification.
  */
 
 locals {
-  # Lets `terraform apply` succeed on a fresh project before any image exists. CI then deploys the real
-  # one; `ignore_changes` below stops Terraform from reverting it.
   image = var.api_image != "" ? var.api_image : "us-docker.pkg.dev/cloudrun/container/hello"
 
-  db_env = {
-    CLOUD_SQL_CONNECTION_NAME = google_sql_database_instance.main.connection_name
-    DB_USER                   = google_sql_user.app.name
-    DB_NAME                   = google_sql_database.app.name
-  }
-
-  app_env = merge(local.db_env, {
+  app_env = {
     ENV                    = var.env
     LOG_LEVEL              = var.env == "production" ? "INFO" : "DEBUG"
     GCP_PROJECT            = var.project_id
@@ -33,26 +24,28 @@ locals {
     TASKS_QUEUE_GENERATE   = google_cloud_tasks_queue.generate.name
     WORKER_SERVICE_ACCOUNT = google_service_account.worker.email
     WORKER_OIDC_AUDIENCE   = local.worker_audience
-    # Phase 1
-    MEDIA_BASE_URL  = var.media_base_url != "" ? var.media_base_url : "https://storage.googleapis.com/${google_storage_bucket.media.name}"
-    EVENTS_PROVIDER = var.events_provider
-    # Phase 2
-    LLM_MODEL = var.llm_model
-  })
+    MEDIA_BASE_URL         = var.media_base_url != "" ? var.media_base_url : "https://storage.googleapis.com/${google_storage_bucket.media.name}"
+    EVENTS_PROVIDER        = var.events_provider
+    VERTEX_AI_LOCATION     = var.vertex_ai_location
+    VERTEX_AI_GEMINI_MODEL = var.vertex_ai_gemini_model
+    VERTEX_AI_IMAGE_MODEL  = var.vertex_ai_image_model
+    VERTEX_AI_VIDEO_MODEL  = var.vertex_ai_video_model
+    VERTEX_OUTPUT_BUCKET   = google_storage_bucket.media.name
+    DAILY_DRAFT_COUNT      = tostring(var.daily_draft_count)
+    WEEKLY_VIDEO_COUNT     = tostring(var.weekly_video_count)
+    WEEKLY_VIDEO_WEEKDAY   = tostring(var.weekly_video_weekday)
+  }
 
-  # Secrets Terraform created a version for, so a revision can always start.
   secret_env = {
-    DB_PASSWORD    = google_secret_manager_secret.app["db-password"].secret_id
     ENCRYPTION_KEY = google_secret_manager_secret.app["encryption-key"].secret_id
   }
 
-  # Wired in only once a human has added the key (see variables.tf).
   optional_secret_env = merge(
+    var.database_url_available == "true" ? {
+      DATABASE_URL = google_secret_manager_secret.app["database-url"].secret_id
+    } : {},
     var.events_api_key_available == "true" ? {
       TICKETMASTER_API_KEY = google_secret_manager_secret.app["events-api-key"].secret_id
-    } : {},
-    var.llm_api_key_available == "true" ? {
-      LLM_API_KEY = google_secret_manager_secret.app["llm-api-key"].secret_id
     } : {},
   )
 
@@ -74,13 +67,6 @@ resource "google_cloud_run_v2_service" "api" {
     scaling {
       min_instance_count = var.min_instances
       max_instance_count = var.max_instances
-    }
-
-    volumes {
-      name = "cloudsql"
-      cloud_sql_instance {
-        instances = [google_sql_database_instance.main.connection_name]
-      }
     }
 
     containers {
@@ -114,11 +100,6 @@ resource "google_cloud_run_v2_service" "api" {
         }
       }
 
-      volume_mounts {
-        name       = "cloudsql"
-        mount_path = "/cloudsql"
-      }
-
       startup_probe {
         http_get {
           path = "/healthz"
@@ -138,27 +119,22 @@ resource "google_cloud_run_v2_service" "api" {
   }
 
   lifecycle {
-    # CI deploys images with `gcloud run deploy`; Terraform owns everything except which image is live.
     ignore_changes = [template[0].containers[0].image, client, client_version]
   }
 
   depends_on = [
     google_project_service.required,
-    google_secret_manager_secret_version.db_password,
     google_secret_manager_secret_version.encryption_key,
     google_secret_manager_secret_iam_member.api_secret_access,
   ]
 }
 
-# The dashboards call this from the browser; requests are authenticated by JWT inside the application.
 resource "google_cloud_run_v2_service_iam_member" "public" {
   location = google_cloud_run_v2_service.api.location
   name     = google_cloud_run_v2_service.api.name
   role     = "roles/run.invoker"
   member   = "allUsers"
 }
-
-# --- Jobs: same image, different command -------------------------------------
 
 resource "google_cloud_run_v2_job" "migrate" {
   name     = "${local.name}-migrate-${local.suffix}"
@@ -172,13 +148,6 @@ resource "google_cloud_run_v2_job" "migrate" {
       service_account = google_service_account.api.email
       max_retries     = 0
       timeout         = "900s"
-
-      volumes {
-        name = "cloudsql"
-        cloud_sql_instance {
-          instances = [google_sql_database_instance.main.connection_name]
-        }
-      }
 
       containers {
         image   = local.image
@@ -205,11 +174,6 @@ resource "google_cloud_run_v2_job" "migrate" {
             }
           }
         }
-
-        volume_mounts {
-          name       = "cloudsql"
-          mount_path = "/cloudsql"
-        }
       }
     }
   }
@@ -231,13 +195,6 @@ resource "google_cloud_run_v2_job" "seed" {
       service_account = google_service_account.api.email
       max_retries     = 0
       timeout         = "600s"
-
-      volumes {
-        name = "cloudsql"
-        cloud_sql_instance {
-          instances = [google_sql_database_instance.main.connection_name]
-        }
-      }
 
       containers {
         image   = local.image
@@ -263,11 +220,6 @@ resource "google_cloud_run_v2_job" "seed" {
               }
             }
           }
-        }
-
-        volume_mounts {
-          name       = "cloudsql"
-          mount_path = "/cloudsql"
         }
       }
     }

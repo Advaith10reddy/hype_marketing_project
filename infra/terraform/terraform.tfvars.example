@@ -22,8 +22,8 @@ cdn_domain = ""
 # Repository allowed to deploy through Workload Identity Federation (no service-account keys).
 github_repo = "client-org/pourcast"
 
-# Staging sizing. Production: db_tier = "db-custom-2-7680", db_availability_type = "REGIONAL",
-# min_instances = 1.
-db_tier              = "db-f1-micro"
-db_availability_type = "ZONAL"
-min_instances        = 0
+# Set true after adding the Supabase DATABASE_URL version to the output database_url_secret.
+database_url_available = "false"
+
+# Staging sizing. Production: min_instances = 1.
+min_instances = 0

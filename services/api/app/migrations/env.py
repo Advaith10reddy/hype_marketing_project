@@ -22,9 +22,7 @@ target_metadata = Base.metadata
 
 database_url = get_settings().sqlalchemy_url
 if not database_url:
-    raise RuntimeError(
-        "No database configured: set DATABASE_URL, or CLOUD_SQL_CONNECTION_NAME + DB_* vars"
-    )
+    raise RuntimeError("No database configured: set DATABASE_URL")
 config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 

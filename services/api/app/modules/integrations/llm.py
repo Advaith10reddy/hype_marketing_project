@@ -1,7 +1,7 @@
 """The LLM integration, behind an interface so the provider is swappable and every call is mockable.
 
-`04-EXTERNAL-INTEGRATIONS.md` names Anthropic as the default and requires the client to sit behind
-`LLMClient`; this build uses OpenAI (see DECISIONS.md). Nothing outside this module knows which.
+The implementation currently uses Vertex AI Gemini in deployed environments and a deterministic fake
+client for local development/tests. Nothing outside this module knows which provider is active.
 
 Two rules that are not negotiable, both from `03-COMPLIANCE-AND-GUARDRAILS.md`:
 
@@ -16,21 +16,25 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import ExternalServiceError
 from app.modules.generation.enums import EngagementType
+from app.modules.integrations.audit import record_call
+from app.modules.integrations.models import ExternalService
 
 logger = logging.getLogger(__name__)
 
-OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
 REQUEST_TIMEOUT_SECONDS = 60.0
 
 #: Bump whenever the prompt changes so generated drafts can be correlated with prompt quality.
@@ -176,112 +180,157 @@ def _parse_post(payload: str) -> GeneratedPost:
         ) from exc
 
 
-class OpenAILLMClient(LLMClient):
-    """OpenAI chat completions with a strict JSON response format.
+class VertexGeminiLLMClient(LLMClient):
+    """Vertex AI Gemini over the public REST API.
 
-    Uses httpx directly rather than the vendor SDK, for the same reason as the events adapter: one
-    HTTP style across every integration, and full control of timeouts, retries, and audit logging.
+    The google-genai SDK is the nicest direct development surface, but this app already uses httpx
+    plus the shared outbound-call audit table. REST keeps those observability hooks in one style.
     """
 
     def __init__(
         self,
-        api_key: str,
-        model: str = "gpt-4o-mini",
         *,
+        project: str,
+        location: str,
+        model: str,
+        temperature: float,
+        session: AsyncSession | None = None,
+        organization_id: uuid.UUID | None = None,
         client: httpx.AsyncClient | None = None,
-        temperature: float = 0.7,
     ) -> None:
-        self._api_key = api_key
+        self._project = project
+        self._location = location
         self.model = model
-        self._client = client
         self._temperature = temperature
+        self._session = session
+        self._organization_id = organization_id
+        self._client = client
 
-    def build_payload(self, system_prompt: str, user_content: str) -> dict[str, Any]:
+    @property
+    def _endpoint(self) -> str:
+        return (
+            f"https://{self._location}-aiplatform.googleapis.com/v1/projects/{self._project}"
+            f"/locations/{self._location}/publishers/google/models/{self.model}:generateContent"
+        )
+
+    def build_payload(
+        self, system_prompt: str, user_content: str, *, temperature: float | None = None
+    ) -> dict[str, Any]:
         return {
-            "model": self.model,
-            "temperature": self._temperature,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_content}]}],
+            "generationConfig": {
+                "temperature": self._temperature if temperature is None else temperature,
+                "responseMimeType": "application/json",
+            },
         }
 
-    @retry(
-        retry=retry_if_exception_type((httpx.TransportError, httpx.HTTPStatusError)),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential_jitter(initial=2, max=20),
-        reraise=True,
-    )
-    async def _post(self, client: httpx.AsyncClient, payload: dict[str, Any]) -> httpx.Response:
-        response = await client.post(
-            OPENAI_CHAT_URL,
-            json=payload,
-            headers={"Authorization": f"Bearer {self._api_key}"},
-        )
-        # Retry rate limits and server errors; a 400 is our bug and will not fix itself.
-        if response.status_code == 429 or response.status_code >= 500:
-            response.raise_for_status()
-        return response
+    async def _access_token(self) -> str:
+        import anyio
+        import google.auth
+        from google.auth.transport.requests import Request
+
+        def _refresh() -> str:
+            credentials, _ = google.auth.default(
+                scopes=["https://www.googleapis.com/auth/cloud-platform"]
+            )
+            credentials.refresh(Request())
+            return str(credentials.token)
+
+        return await anyio.to_thread.run_sync(_refresh)
+
+    @asynccontextmanager
+    async def _audit(self, purpose: str) -> AsyncIterator[Any]:
+        if self._session is None or self._organization_id is None:
+            yield None
+            return
+        async with record_call(
+            self._session,
+            organization_id=self._organization_id,
+            service=ExternalService.LLM,
+            endpoint=f"vertex/{self.model}/{purpose}",
+            request_summary={"model": self.model, "location": self._location},
+        ) as call:
+            yield call
 
     async def _complete(
-        self, system_prompt: str, user_content: str, *, temperature: float | None = None
+        self,
+        system_prompt: str,
+        user_content: str,
+        *,
+        purpose: str,
+        temperature: float | None = None,
     ) -> tuple[str, LLMUsage, dict[str, Any]]:
-        """One chat completion, returning the raw content plus usage.
-
-        Every call in the service goes through here so timeouts, retries, error translation, and token
-        accounting exist once rather than once per call site.
-        """
-        payload = self.build_payload(system_prompt, user_content)
-        if temperature is not None:
-            payload["temperature"] = temperature
+        payload = self.build_payload(system_prompt, user_content, temperature=temperature)
+        token = await self._access_token()
 
         try:
-            if self._client is not None:
-                response = await self._post(self._client, payload)
-            else:
-                async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
-                    response = await self._post(client, payload)
-        except httpx.HTTPError as exc:
-            raise LLMError("Could not reach the language model provider") from exc
-
-        if response.status_code >= 400:
-            raise LLMError(
-                "The language model provider rejected the request",
-                detail={"status": response.status_code},
-            )
+            async with self._audit(purpose) as call:
+                if self._client is not None:
+                    response = await self._client.post(
+                        self._endpoint,
+                        json=payload,
+                        headers={"Authorization": f"Bearer {token}"},
+                    )
+                else:
+                    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+                        response = await client.post(
+                            self._endpoint,
+                            json=payload,
+                            headers={"Authorization": f"Bearer {token}"},
+                        )
+                if call is not None:
+                    call.response_status = response.status_code
+                if response.status_code >= 400:
+                    raise LLMError(
+                        "Vertex AI rejected the language model request",
+                        detail={"status": response.status_code},
+                    )
+        except LLMError:
+            raise
+        except Exception as exc:
+            raise LLMError("Could not reach Vertex AI Gemini") from exc
 
         body = response.json()
         try:
-            content = body["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise LLMError("The model response was missing its content") from exc
+            parts = body["candidates"][0]["content"]["parts"]
+            content = next(str(part["text"]) for part in parts if "text" in part)
+        except (KeyError, IndexError, StopIteration, TypeError) as exc:
+            raise LLMError("The Gemini response was missing its content") from exc
 
-        usage_block = body.get("usage") or {}
+        usage_block = body.get("usageMetadata") or {}
         usage = LLMUsage(
-            model=body.get("model", self.model),
+            model=self.model,
             prompt_version=PROMPT_VERSION,
-            input_tokens=usage_block.get("prompt_tokens"),
-            output_tokens=usage_block.get("completion_tokens"),
+            input_tokens=usage_block.get("promptTokenCount")
+            or usage_block.get("prompt_token_count"),
+            output_tokens=usage_block.get("candidatesTokenCount")
+            or usage_block.get("candidates_token_count"),
         )
-        return str(content), usage, body
+        return content, usage, body
 
     async def generate_post(self, system_prompt: str, user_content: str) -> LLMResult:
-        content, usage, body = await self._complete(system_prompt, user_content)
+        content, usage, body = await self._complete(
+            system_prompt, user_content, purpose="generate_post"
+        )
         return LLMResult(
-            post=_parse_post(content), usage=usage, raw={"finish_reason": _finish(body)}
+            post=_parse_post(content),
+            usage=usage,
+            raw={"finish_reason": _vertex_finish_reason(body)},
         )
 
     async def classify_comments(
         self, system_prompt: str, user_content: str, expected: int
     ) -> ClassificationResult:
-        # Classification is labelling, not writing; creativity is the last thing wanted here.
-        content, usage, _ = await self._complete(system_prompt, user_content, temperature=0)
+        content, usage, _ = await self._complete(
+            system_prompt, user_content, purpose="classify_comments", temperature=0
+        )
         return ClassificationResult(comments=_parse_classifications(content, expected), usage=usage)
 
     async def suggest_reply(self, system_prompt: str, user_content: str) -> ReplyResult:
-        # Low but not zero: a reply should read like a person wrote it, without wandering.
-        content, usage, _ = await self._complete(system_prompt, user_content, temperature=0.3)
+        content, usage, _ = await self._complete(
+            system_prompt, user_content, purpose="suggest_reply", temperature=0.3
+        )
         return ReplyResult(suggestion=_parse_reply(content), usage=usage)
 
 
@@ -443,20 +492,32 @@ def _default_fake_post() -> GeneratedPost:
     )
 
 
-def _finish(body: dict[str, Any]) -> str | None:
+def _vertex_finish_reason(body: dict[str, Any]) -> str | None:
     try:
-        return str(body["choices"][0].get("finish_reason"))
+        return str(body["candidates"][0].get("finishReason"))
     except (KeyError, IndexError, TypeError):
         return None
 
 
-def get_llm_client(settings: Settings) -> LLMClient:
+def get_llm_client(
+    settings: Settings,
+    *,
+    session: AsyncSession | None = None,
+    organization_id: uuid.UUID | None = None,
+) -> LLMClient:
     """Pick a provider from config.
 
-    With no key configured we fall back to the fake rather than failing: the daily job should still
-    produce a draft skeleton a human can work with, and local development needs no credentials.
+    With no GCP project configured we fall back to the fake rather than failing: the daily job should
+    still produce a draft skeleton a human can work with, and local development needs no credentials.
     """
-    if not settings.llm_api_key:
-        logger.warning("llm_not_configured_using_fake")
+    if not settings.gcp_project:
+        logger.warning("vertex_not_configured_using_fake")
         return FakeLLMClient()
-    return OpenAILLMClient(settings.llm_api_key, model=settings.llm_model)
+    return VertexGeminiLLMClient(
+        project=settings.gcp_project,
+        location=settings.vertex_ai_location,
+        model=settings.vertex_ai_gemini_model,
+        temperature=settings.llm_temperature,
+        session=session,
+        organization_id=organization_id,
+    )

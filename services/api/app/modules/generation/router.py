@@ -83,7 +83,7 @@ async def generate_draft(
     settings: SettingsDep,
 ) -> PostDraftRead:
     organization = await _organization(session, organization_id)
-    llm = get_llm_client(settings)
+    llm = get_llm_client(settings, session=session, organization_id=organization.id)
 
     draft = await service.create_draft(
         session,

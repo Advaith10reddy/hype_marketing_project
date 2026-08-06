@@ -9,9 +9,11 @@ from __future__ import annotations
 import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -22,6 +24,8 @@ from app.modules.analytics.schemas import ClassificationResponse, CollectionResp
 from app.modules.calendars import service as calendars_service
 from app.modules.calendars.schemas import EventRefreshResult
 from app.modules.generation import service as generation_service
+from app.modules.generation.enums import PostType
+from app.modules.generation.models import DraftOrigin, PostDraft
 from app.modules.integrations.llm import LLMError, get_llm_client
 from app.modules.optimization import service as optimization_service
 from app.modules.optimization.schemas import (
@@ -136,7 +140,6 @@ async def plan_day_worker(
 ) -> PlanDayResponse:
     from sqlalchemy import select
 
-    llm = get_llm_client(settings)
     day = target_date or (
         datetime.now(tz=UTC).date() + timedelta(days=settings.daily_draft_lead_days)
     )
@@ -156,10 +159,43 @@ async def plan_day_worker(
         draft_ids: list[str] = []
         error: str | None = None
         # One organization failing must not stop the others — this is a shared daily job.
-        for _ in range(max(settings.daily_draft_count, 1)):
+        llm = get_llm_client(settings, session=session, organization_id=organization.id)
+        existing_daily = await _auto_drafts_for_day(session, organization.id, day)
+        existing_keys = {draft.automation_key for draft in existing_daily if draft.automation_key}
+        daily_target = max(settings.daily_draft_count, 0)
+        existing_weekly_videos = await _weekly_video_count(session, organization.id, day)
+        needs_weekly_video = (
+            day.weekday() >= settings.weekly_video_weekday
+            and existing_weekly_videos < max(settings.weekly_video_count, 0)
+        )
+        planned_weekly_videos = 0
+        for slot in range(1, daily_target + 1):
+            if len(existing_daily) + len(draft_ids) >= daily_target:
+                break
+            automation_key = f"auto:{day.isoformat()}:slot:{slot}"
+            if automation_key in existing_keys:
+                continue
+            weekly_video_target = max(settings.weekly_video_count, 0)
+            weekly_video_met = existing_weekly_videos + planned_weekly_videos >= weekly_video_target
+            if needs_weekly_video:
+                post_type = PostType.VIDEO
+            elif weekly_video_target > 0 and weekly_video_met:
+                post_type = PostType.SINGLE_IMAGE
+            else:
+                post_type = None
             try:
-                draft = await generation_service.create_auto_draft(session, organization, llm, day)
+                draft = await generation_service.create_auto_draft(
+                    session,
+                    organization,
+                    llm,
+                    day,
+                    post_type=post_type,
+                    automation_key=automation_key,
+                )
                 draft_ids.append(str(draft.id))
+                if post_type is PostType.VIDEO:
+                    planned_weekly_videos += 1
+                    needs_weekly_video = False
             except LLMError as exc:
                 error = exc.message
                 logger.error(
@@ -167,6 +203,12 @@ async def plan_day_worker(
                     extra={"organization_id": str(organization.id), "error_message": exc.message},
                 )
                 break
+            except IntegrityError:
+                await session.rollback()
+                logger.info(
+                    "plan_day_slot_already_created",
+                    extra={"organization_id": str(organization.id), "key": automation_key},
+                )
         outcomes.append(
             PlanDayOutcome(
                 organization_id=str(organization.id),
@@ -190,6 +232,51 @@ async def plan_day_worker(
         outcomes=outcomes,
         received_at=datetime.now(tz=UTC),
     )
+
+
+async def _auto_drafts_for_day(
+    session: AsyncSession, organization_id: UUID, target_date: date
+) -> list[PostDraft]:
+    from sqlalchemy import select
+
+    return list(
+        (
+            await session.execute(
+                select(PostDraft).where(
+                    PostDraft.organization_id == organization_id,
+                    PostDraft.origin == DraftOrigin.AUTO,
+                    PostDraft.target_date == target_date,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+async def _weekly_video_count(
+    session: AsyncSession, organization_id: UUID, target_date: date
+) -> int:
+    from sqlalchemy import select
+
+    week_start = target_date - timedelta(days=target_date.weekday())
+    week_end = week_start + timedelta(days=6)
+    rows = (
+        (
+            await session.execute(
+                select(PostDraft.id).where(
+                    PostDraft.organization_id == organization_id,
+                    PostDraft.origin == DraftOrigin.AUTO,
+                    PostDraft.target_date >= week_start,
+                    PostDraft.target_date <= week_end,
+                    PostDraft.post_type.in_([PostType.VIDEO, PostType.REEL]),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return len(rows)
 
 
 @router.post(
@@ -328,10 +415,10 @@ async def analyze_comments_worker(
     session: Session,
     settings: SettingsDep,
 ) -> ClassificationResponse:
-    llm = get_llm_client(settings)
     classified = 0
 
     for organization in await _active_organizations(session):
+        llm = get_llm_client(settings, session=session, organization_id=organization.id)
         classified += await analytics_service.classify_comments(session, organization.id, llm)
 
     logger.info(
@@ -434,10 +521,10 @@ async def draft_replies_worker(
     session: Session,
     settings: SettingsDep,
 ) -> ReplyDraftResponse:
-    llm = get_llm_client(settings)
     suggested = 0
 
     for organization in await _active_organizations(session):
+        llm = get_llm_client(settings, session=session, organization_id=organization.id)
         suggested += await optimization_service.suggest_replies_for_pending(
             session, organization, llm
         )

@@ -3,11 +3,6 @@ output "api_url" {
   value       = google_cloud_run_v2_service.api.uri
 }
 
-output "db_connection_name" {
-  description = "Cloud SQL connection name (project:region:instance)."
-  value       = google_sql_database_instance.main.connection_name
-}
-
 output "media_bucket" {
   description = "Media bucket. Published assets must be publicly readable here — platforms pull from URLs."
   value       = google_storage_bucket.media.name
@@ -30,6 +25,11 @@ output "api_service_account" {
 output "worker_service_account" {
   description = "Only this identity may invoke /workers/*."
   value       = google_service_account.worker.email
+}
+
+output "database_url_secret" {
+  description = "Add the Supabase DATABASE_URL as a version of this secret before deploying the real API image."
+  value       = google_secret_manager_secret.app["database-url"].secret_id
 }
 
 output "migrate_job" {

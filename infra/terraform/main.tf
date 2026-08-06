@@ -15,14 +15,13 @@ locals {
   # of a cycle between the Cloud Run service and the Scheduler job that calls it.
   worker_audience = "pourcast-workers-${var.env}"
 
-  db_instance_name = "${local.name}-${local.suffix}"
-  bucket_name      = "${local.name}-media-${local.suffix}"
+  bucket_name = "${local.name}-media-${local.suffix}"
 }
 
 resource "google_project_service" "required" {
   for_each = toset([
     "run.googleapis.com",
-    "sqladmin.googleapis.com",
+    "aiplatform.googleapis.com",
     "secretmanager.googleapis.com",
     "cloudtasks.googleapis.com",
     "cloudscheduler.googleapis.com",
