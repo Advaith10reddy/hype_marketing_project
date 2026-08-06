@@ -1,0 +1,100 @@
+name: CI — backend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/api/**"
+      - ".github/workflows/ci-backend.yml"
+  pull_request:
+    paths:
+      - "services/api/**"
+      - ".github/workflows/ci-backend.yml"
+
+concurrency:
+  group: ci-backend-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: services/api
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          cache-dependency-glob: services/api/uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Format check
+        run: uv run ruff format --check .
+
+      - name: Type check
+        run: uv run mypy app
+
+      - name: Tests
+        run: uv run pytest -q
+
+      - name: OpenAPI schema is up to date
+        # The frontend's typed client is generated from this file; a stale copy means the two sides
+        # disagree without anyone noticing.
+        run: |
+          uv run python -m app.scripts.dump_openapi openapi.json
+          git diff --exit-code openapi.json
+
+  migrations:
+    # Migrations only ever run against Postgres, so they get a real one.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pourcast
+          POSTGRES_PASSWORD: pourcast
+          POSTGRES_DB: pourcast
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pourcast"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      ENV: local
+      DATABASE_URL: postgresql+asyncpg://pourcast:pourcast@localhost:5432/pourcast
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+          cache-dependency-glob: services/api/uv.lock
+
+      - run: uv sync --frozen
+
+      - name: Migrate a fresh database
+        run: uv run alembic upgrade head
+
+      - name: Seed
+        run: uv run python -m app.seeds.seed
+
+      - name: Seed again (must be idempotent)
+        run: uv run python -m app.seeds.seed
+
+      - name: Downgrade cleanly
+        run: uv run alembic downgrade base

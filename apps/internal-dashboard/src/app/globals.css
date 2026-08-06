@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+/* Tailwind v4 scans sources it can see; the shared package lives outside this app's tree. */
+@source "../../../../packages/ui/src";
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  @apply antialiased;
+}

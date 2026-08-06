@@ -1,0 +1,78 @@
+name: Deploy — backend (staging)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/api/**"
+      - ".github/workflows/deploy-api.yml"
+  workflow_dispatch:
+
+# Workload Identity Federation: no service-account JSON key exists anywhere.
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-api-staging
+  cancel-in-progress: false
+
+env:
+  ENVIRONMENT: staging
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ vars.GCP_REGION }}-docker.pkg.dev --quiet
+
+      - name: Build and push image
+        id: image
+        run: |
+          IMAGE="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/pourcast/api:${GITHUB_SHA::12}"
+          docker build -t "$IMAGE" services/api
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Run database migrations
+        # Migrations run before the new revision serves traffic, and a failure stops the deploy.
+        run: |
+          gcloud run jobs update pourcast-migrate-${ENVIRONMENT} \
+            --image "${{ steps.image.outputs.image }}" \
+            --region "${{ vars.GCP_REGION }}"
+          gcloud run jobs execute pourcast-migrate-${ENVIRONMENT} \
+            --region "${{ vars.GCP_REGION }}" --wait
+
+      - name: Deploy Cloud Run service
+        run: |
+          gcloud run deploy pourcast-api-${ENVIRONMENT} \
+            --image "${{ steps.image.outputs.image }}" \
+            --region "${{ vars.GCP_REGION }}" \
+            --quiet
+
+      - name: Keep the seed job on the current image
+        run: |
+          gcloud run jobs update pourcast-seed-${ENVIRONMENT} \
+            --image "${{ steps.image.outputs.image }}" \
+            --region "${{ vars.GCP_REGION }}"
+
+      - name: Smoke test
+        run: |
+          URL=$(gcloud run services describe pourcast-api-${ENVIRONMENT} \
+            --region "${{ vars.GCP_REGION }}" --format='value(status.url)')
+          curl --fail --silent --show-error "$URL/healthz"
+          curl --fail --silent --show-error "$URL/readyz"

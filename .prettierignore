@@ -1,0 +1,12 @@
+# The client's specification is the source of truth — kept byte-for-byte as delivered.
+pourcast-docs
+
+node_modules
+.next
+dist
+build
+pnpm-lock.yaml
+package-lock.json
+services/api/openapi.json
+packages/api-client/src/generated
+.venv

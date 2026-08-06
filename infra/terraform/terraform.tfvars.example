@@ -1,0 +1,29 @@
+# Copy to staging.tfvars / production.tfvars and fill in. Never commit the filled files —
+# .gitignore already excludes *.tfvars.
+
+project_id = "client-pourcast-staging"
+region     = "us-central1"
+env        = "staging"
+
+# Auth provider (Clerk). Public values, not secrets.
+auth_jwks_url = "https://your-tenant.clerk.accounts.dev/.well-known/jwks.json"
+auth_issuer   = "https://your-tenant.clerk.accounts.dev"
+auth_audience = "pourcast-api"
+
+# The two Vercel deployments that may call the API from a browser.
+cors_origins = [
+  "https://pourcast-internal.vercel.app",
+  "https://pourcast-client.vercel.app",
+]
+
+# Client-owned domain for media delivered via Cloud CDN. Leave empty to serve from the bucket directly.
+cdn_domain = ""
+
+# Repository allowed to deploy through Workload Identity Federation (no service-account keys).
+github_repo = "client-org/pourcast"
+
+# Staging sizing. Production: db_tier = "db-custom-2-7680", db_availability_type = "REGIONAL",
+# min_instances = 1.
+db_tier              = "db-f1-micro"
+db_availability_type = "ZONAL"
+min_instances        = 0

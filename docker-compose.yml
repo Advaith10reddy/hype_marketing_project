@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pourcast
+      POSTGRES_PASSWORD: pourcast
+      POSTGRES_DB: pourcast
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pourcast -d pourcast"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ./services/api
+    environment:
+      ENV: local
+      DATABASE_URL: postgresql+asyncpg://pourcast:pourcast@postgres:5432/pourcast
+      AUTH_DEV_BYPASS: "true"
+      # Local-only KEK. Real environments read this from Secret Manager.
+      ENCRYPTION_KEY: bG9jYWwtZGV2LWtleS1kby1ub3QtdXNlLWluLXByb2Q=
+      CORS_ORIGINS: http://localhost:3000,http://localhost:3001
+      LOG_LEVEL: DEBUG
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./services/api:/app
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--reload"]
+
+volumes:
+  pgdata:

@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+from datetime import date
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.core.db import get_session
+from app.core.deps import EditorOrgId, OrgId
+from app.core.errors import NotFoundError
+from app.core.schemas import Page
+from app.modules.generation import service
+from app.modules.generation.models import DraftOrigin, DraftStatus
+from app.modules.generation.schemas import (
+    GenerateDraftRequest,
+    PostDraftRead,
+)
+from app.modules.generation.service import DraftRequest
+from app.modules.integrations.llm import get_llm_client
+from app.modules.organizations.models import Organization
+
+router = APIRouter(prefix="/post-drafts", tags=["generation"])
+
+Session = Annotated[AsyncSession, Depends(get_session)]
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
+async def _organization(session: AsyncSession, organization_id: UUID) -> Organization:
+    organization = (
+        await session.execute(select(Organization).where(Organization.id == organization_id))
+    ).scalar_one_or_none()
+    if organization is None:
+        raise NotFoundError("Organization not found")
+    return organization
+
+
+@router.get("", response_model=Page[PostDraftRead], summary="List post drafts")
+async def list_drafts(
+    organization_id: OrgId,
+    session: Session,
+    status_filter: Annotated[DraftStatus | None, Query(alias="status")] = None,
+    target_date: date | None = None,
+    campaign_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> Page[PostDraftRead]:
+    drafts, total = await service.list_drafts(
+        session,
+        organization_id,
+        status=status_filter,
+        target_date=target_date,
+        campaign_id=campaign_id,
+        limit=limit,
+        offset=offset,
+    )
+    return Page(
+        items=[PostDraftRead.model_validate(draft) for draft in drafts],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/generate",
+    response_model=PostDraftRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate a draft now",
+    description=(
+        "Runs the decision engine unless a product is supplied, then generates copy and attaches "
+        "cleared media. The draft lands unapproved and compliance-unchecked — nothing here can reach "
+        "a platform."
+    ),
+)
+async def generate_draft(
+    payload: GenerateDraftRequest,
+    organization_id: EditorOrgId,
+    session: Session,
+    settings: SettingsDep,
+) -> PostDraftRead:
+    organization = await _organization(session, organization_id)
+    llm = get_llm_client(settings)
+
+    draft = await service.create_draft(
+        session,
+        organization,
+        llm,
+        DraftRequest(
+            target_date=payload.target_date,
+            product_id=payload.product_id,
+            theme_id=payload.theme_id,
+            post_type=payload.post_type,
+            engagement_type=payload.engagement_type,
+            # A human asked for this one, so it is prompted rather than auto.
+            origin=DraftOrigin.PROMPTED if payload.operator_brief else DraftOrigin.AUTO,
+            campaign_id=payload.campaign_id,
+            operator_brief=payload.operator_brief,
+            target_platforms=payload.target_platforms,
+        ),
+    )
+    return PostDraftRead.model_validate(draft)
+
+
+@router.get("/{draft_id}", response_model=PostDraftRead)
+async def get_draft(draft_id: UUID, organization_id: OrgId, session: Session) -> PostDraftRead:
+    draft = await service.get_draft(session, organization_id, draft_id)
+    return PostDraftRead.model_validate(draft)
