@@ -1,0 +1,68 @@
+name: Deploy — frontend (Vercel)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/**"
+      - "packages/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/deploy-frontend.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-frontend-vercel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: client-dashboard
+            root: apps/client-dashboard
+            project_secret: VERCEL_CLIENT_PROJECT_ID
+            dev_auth_subject: demo-client
+          - name: internal-dashboard
+            root: apps/internal-dashboard
+            project_secret: VERCEL_INTERNAL_PROJECT_ID
+            dev_auth_subject: demo-admin
+
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets[matrix.project_secret] }}
+      NEXT_PUBLIC_API_BASE_URL: https://pourcast-api-staging-z47vsptsea-uc.a.run.app
+      NEXT_PUBLIC_DEV_AUTH_SUBJECT: ${{ matrix.dev_auth_subject }}
+      NEXT_PUBLIC_CLERK_SIGN_IN_URL: /sign-in
+      NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL: /
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Vercel CLI
+        run: npm install --global vercel@latest
+
+      - name: Pull Vercel project settings
+        working-directory: ${{ matrix.root }}
+        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+
+      - name: Build ${{ matrix.name }}
+        working-directory: ${{ matrix.root }}
+        run: vercel build --prod --token="$VERCEL_TOKEN"
+
+      - name: Deploy ${{ matrix.name }}
+        working-directory: ${{ matrix.root }}
+        run: vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"
