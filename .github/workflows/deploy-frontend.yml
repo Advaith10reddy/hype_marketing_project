@@ -48,21 +48,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.3
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: pnpm
 
       - name: Install Vercel CLI
         run: npm install --global vercel@latest
 
       - name: Pull Vercel project settings
-        working-directory: ${{ matrix.root }}
         run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
 
       - name: Build ${{ matrix.name }}
-        working-directory: ${{ matrix.root }}
         run: vercel build --prod --token="$VERCEL_TOKEN"
 
       - name: Deploy ${{ matrix.name }}
-        working-directory: ${{ matrix.root }}
         run: vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"
