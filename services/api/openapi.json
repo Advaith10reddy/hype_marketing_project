@@ -3264,6 +3264,17 @@
             "title": "Asset Ids",
             "type": "array"
           },
+          "automation_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Automation Key"
+          },
           "campaign_id": {
             "anyOf": [
               {
@@ -3275,17 +3286,6 @@
               }
             ],
             "title": "Campaign Id"
-          },
-          "automation_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Automation Key"
           },
           "caption": {
             "title": "Caption",
