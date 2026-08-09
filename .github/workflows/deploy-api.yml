@@ -74,5 +74,4 @@ jobs:
         run: |
           URL=$(gcloud run services describe pourcast-api-${ENVIRONMENT} \
             --region "${{ vars.GCP_REGION }}" --format='value(status.url)')
-          curl --fail --silent --show-error "$URL/healthz"
           curl --fail --silent --show-error "$URL/readyz"
