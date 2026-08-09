@@ -26,14 +26,15 @@ locals {
     WORKER_OIDC_AUDIENCE   = local.worker_audience
     MEDIA_BASE_URL         = var.media_base_url != "" ? var.media_base_url : "https://storage.googleapis.com/${google_storage_bucket.media.name}"
     EVENTS_PROVIDER        = var.events_provider
-    VERTEX_AI_LOCATION     = var.vertex_ai_location
-    VERTEX_AI_GEMINI_MODEL = var.vertex_ai_gemini_model
-    VERTEX_AI_IMAGE_MODEL  = var.vertex_ai_image_model
-    VERTEX_AI_VIDEO_MODEL  = var.vertex_ai_video_model
-    VERTEX_OUTPUT_BUCKET   = google_storage_bucket.media.name
-    DAILY_DRAFT_COUNT      = tostring(var.daily_draft_count)
-    WEEKLY_VIDEO_COUNT     = tostring(var.weekly_video_count)
-    WEEKLY_VIDEO_WEEKDAY   = tostring(var.weekly_video_weekday)
+    VERTEX_AI_LOCATION       = var.vertex_ai_location
+    VERTEX_AI_GEMINI_MODEL   = var.vertex_ai_gemini_model
+    VERTEX_AI_IMAGE_LOCATION = var.vertex_ai_image_location
+    VERTEX_AI_IMAGE_MODEL    = var.vertex_ai_image_model
+    VERTEX_AI_VIDEO_MODEL    = var.vertex_ai_video_model
+    VERTEX_OUTPUT_BUCKET     = google_storage_bucket.media.name
+    DAILY_DRAFT_COUNT        = tostring(var.daily_draft_count)
+    WEEKLY_VIDEO_COUNT       = tostring(var.weekly_video_count)
+    WEEKLY_VIDEO_WEEKDAY     = tostring(var.weekly_video_weekday)
   }
 
   secret_env = {

@@ -96,14 +96,20 @@ variable "vertex_ai_gemini_model" {
 
 variable "vertex_ai_image_model" {
   type        = string
-  description = "Imagen model id for generated images."
-  default     = "imagen-3.0-generate-002"
+  description = "Gemini image or Imagen model id for generated still images."
+  default     = "gemini-2.5-flash-image"
+}
+
+variable "vertex_ai_image_location" {
+  type        = string
+  description = "Optional Vertex AI location for image generation. Use global for Gemini image models."
+  default     = "global"
 }
 
 variable "vertex_ai_video_model" {
   type        = string
-  description = "Veo model id for generated videos."
-  default     = "veo-2.0-generate-001"
+  description = "Reserved video model id. Leave empty unless a usable video provider is configured."
+  default     = ""
 }
 
 variable "daily_draft_count" {

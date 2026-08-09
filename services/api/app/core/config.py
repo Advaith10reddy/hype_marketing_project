@@ -81,8 +81,9 @@ class Settings(BaseSettings):
     # --- Vertex AI --------------------------------------------------------
     vertex_ai_location: str = "us-central1"
     vertex_ai_gemini_model: str = "gemini-2.5-flash"
-    vertex_ai_image_model: str = "imagen-3.0-generate-002"
-    vertex_ai_video_model: str = "veo-2.0-generate-001"
+    vertex_ai_image_location: str | None = None
+    vertex_ai_image_model: str = "gemini-2.5-flash-image"
+    vertex_ai_video_model: str = ""
     vertex_output_bucket: str | None = None
     llm_temperature: float = 0.7
     creative_renderer_api_key: str | None = None
