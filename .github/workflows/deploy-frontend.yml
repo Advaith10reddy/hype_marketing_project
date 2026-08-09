@@ -68,4 +68,36 @@ jobs:
         run: vercel build --prod --token="$VERCEL_TOKEN"
 
       - name: Deploy ${{ matrix.name }}
-        run: vercel deploy --prebuilt --prod --yes --token="$VERCEL_TOKEN"
+        id: deploy
+        run: |
+          DEPLOYMENT_URL=$(vercel deploy --prebuilt --prod --yes --no-wait --archive=tgz --token="$VERCEL_TOKEN")
+          echo "deployment_url=$DEPLOYMENT_URL" >> "$GITHUB_OUTPUT"
+          echo "Deployment URL: $DEPLOYMENT_URL"
+
+      - name: Check Vercel deployment state
+        env:
+          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment_url }}
+        run: |
+          sleep 20
+          node <<'NODE'
+          const token = process.env.VERCEL_TOKEN;
+          const projectId = process.env.VERCEL_PROJECT_ID;
+          const response = await fetch(`https://api.vercel.com/v6/deployments?projectId=${projectId}&limit=1`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (!response.ok) {
+            throw new Error(`Could not read Vercel deployment state: ${response.status}`);
+          }
+          const body = await response.json();
+          const deployment = body.deployments?.[0];
+          if (!deployment) {
+            throw new Error("Vercel did not return a deployment to inspect.");
+          }
+          console.log(`Latest deployment: https://${deployment.url}`);
+          console.log(`State: ${deployment.state}; readyState: ${deployment.readyState}`);
+          if (deployment.readyState === "BLOCKED" || deployment.state === "BLOCKED") {
+            throw new Error(
+              "Vercel created the deployment but marked it BLOCKED. Check the Vercel project/account deployment checks, limits, or policy notices.",
+            );
+          }
+          NODE
