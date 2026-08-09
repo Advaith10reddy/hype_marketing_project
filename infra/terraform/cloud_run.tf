@@ -9,23 +9,23 @@ locals {
   image = var.api_image != "" ? var.api_image : "us-docker.pkg.dev/cloudrun/container/hello"
 
   app_env = {
-    ENV                    = var.env
-    LOG_LEVEL              = var.env == "production" ? "INFO" : "DEBUG"
-    GCP_PROJECT            = var.project_id
-    GCP_REGION             = var.region
-    MEDIA_BUCKET           = google_storage_bucket.media.name
-    AUTH_JWKS_URL          = var.auth_jwks_url
-    AUTH_ISSUER            = var.auth_issuer
-    AUTH_AUDIENCE          = var.auth_audience
-    CORS_ORIGINS           = join(",", var.cors_origins)
-    TASKS_LOCATION         = var.region
-    TASKS_QUEUE_PUBLISH    = google_cloud_tasks_queue.publish.name
-    TASKS_QUEUE_INSIGHTS   = google_cloud_tasks_queue.insights.name
-    TASKS_QUEUE_GENERATE   = google_cloud_tasks_queue.generate.name
-    WORKER_SERVICE_ACCOUNT = google_service_account.worker.email
-    WORKER_OIDC_AUDIENCE   = local.worker_audience
-    MEDIA_BASE_URL         = var.media_base_url != "" ? var.media_base_url : "https://storage.googleapis.com/${google_storage_bucket.media.name}"
-    EVENTS_PROVIDER        = var.events_provider
+    ENV                      = var.env
+    LOG_LEVEL                = var.env == "production" ? "INFO" : "DEBUG"
+    GCP_PROJECT              = var.project_id
+    GCP_REGION               = var.region
+    MEDIA_BUCKET             = google_storage_bucket.media.name
+    AUTH_JWKS_URL            = var.auth_jwks_url
+    AUTH_ISSUER              = var.auth_issuer
+    AUTH_AUDIENCE            = var.auth_audience
+    CORS_ORIGINS             = join(",", var.cors_origins)
+    TASKS_LOCATION           = var.region
+    TASKS_QUEUE_PUBLISH      = google_cloud_tasks_queue.publish.name
+    TASKS_QUEUE_INSIGHTS     = google_cloud_tasks_queue.insights.name
+    TASKS_QUEUE_GENERATE     = google_cloud_tasks_queue.generate.name
+    WORKER_SERVICE_ACCOUNT   = google_service_account.worker.email
+    WORKER_OIDC_AUDIENCE     = local.worker_audience
+    MEDIA_BASE_URL           = var.media_base_url != "" ? var.media_base_url : "https://storage.googleapis.com/${google_storage_bucket.media.name}"
+    EVENTS_PROVIDER          = var.events_provider
     VERTEX_AI_LOCATION       = var.vertex_ai_location
     VERTEX_AI_GEMINI_MODEL   = var.vertex_ai_gemini_model
     VERTEX_AI_IMAGE_LOCATION = var.vertex_ai_image_location

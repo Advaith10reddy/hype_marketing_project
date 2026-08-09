@@ -234,7 +234,7 @@ class VertexGeminiLLMClient(LLMClient):
             credentials, _ = google.auth.default(
                 scopes=["https://www.googleapis.com/auth/cloud-platform"]
             )
-            credentials.refresh(Request())
+            credentials.refresh(Request())  # type: ignore[no-untyped-call]
             return str(credentials.token)
 
         return await anyio.to_thread.run_sync(_refresh)
