@@ -54,6 +54,43 @@ class TokenType(StrEnum):
     TIKTOK_OAUTH = "tiktok_oauth"
 
 
+class ConfiguredAIProvider(StrEnum):
+    ENVIRONMENT = "environment"
+    OPENAI = "openai"
+    GEMINI = "gemini"
+    VERTEX = "vertex"
+    CUSTOM = "custom"
+
+
+class AIConfiguration(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Encrypted per-organization model/provider configuration.
+
+    Secret columns are transparently encrypted by :class:`EncryptedText`; API schemas expose only
+    boolean configured flags. Non-secret provider options live in ``config`` so new model knobs do
+    not require a schema migration every time a provider adds one.
+    """
+
+    __tablename__ = "ai_configurations"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    provider: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=ConfiguredAIProvider.ENVIRONMENT.value
+    )
+    # Ciphertext is larger than plaintext because each value carries an encrypted data key,
+    # nonces, an authentication tag, and base64 encoding.
+    openai_api_key: Mapped[str | None] = mapped_column(EncryptedText(16384))
+    gemini_api_key: Mapped[str | None] = mapped_column(EncryptedText(16384))
+    custom_api_key: Mapped[str | None] = mapped_column(EncryptedText(16384))
+    vertex_service_account_json: Mapped[str | None] = mapped_column(EncryptedText(65535))
+    config: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict)
+
+
 class PlatformAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "platform_accounts"
     __table_args__ = (

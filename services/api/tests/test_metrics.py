@@ -6,17 +6,19 @@ These feed the Phase 2 scoring engine, so wrong answers here become wrong bottle
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Organization
+from app.models import IngestionSource, Organization, SalesRecord
 from app.modules.ingestion.metrics import (
     MoverClass,
     ProductSignals,
     StockBand,
     latest_stock,
     product_signals,
+    sales_totals,
 )
 from tests.factories import add_sales, add_snapshot, make_product
 
@@ -100,6 +102,71 @@ async def test_sales_outside_the_window_are_excluded(
     result = await product_signals(session, organization.id, product_ids=[product.id])
 
     assert result[product.id].units_sold == 0
+
+
+async def test_long_period_baseline_contributes_to_recent_window(
+    session: AsyncSession, organization: Organization
+) -> None:
+    product = await make_product(session, organization.id)
+    as_of = datetime(2026, 8, 9, tzinfo=UTC)
+    session.add(
+        SalesRecord(
+            organization_id=organization.id,
+            product_id=product.id,
+            period_start=as_of - timedelta(days=100),
+            period_end=as_of,
+            units_sold=100,
+            revenue=Decimal("1000"),
+            source=IngestionSource.CSV,
+        )
+    )
+    await session.commit()
+
+    result = await product_signals(
+        session, organization.id, product_ids=[product.id], as_of=as_of
+    )
+
+    assert result[product.id].units_sold == 28
+    assert result[product.id].units_sold_7d == 7
+    assert result[product.id].confidence == "medium"
+    assert result[product.id].last_sale_precision_days == 100
+
+
+async def test_finer_daily_sales_override_overlapping_baseline_without_double_counting(
+    session: AsyncSession, organization: Organization
+) -> None:
+    product = await make_product(session, organization.id)
+    as_of = datetime(2026, 8, 9, tzinfo=UTC)
+    session.add_all(
+        [
+            SalesRecord(
+                organization_id=organization.id,
+                product_id=product.id,
+                period_start=as_of - timedelta(days=7),
+                period_end=as_of,
+                units_sold=70,
+                revenue=Decimal("700"),
+                source=IngestionSource.CSV,
+            ),
+            SalesRecord(
+                organization_id=organization.id,
+                product_id=product.id,
+                period_start=as_of - timedelta(days=1),
+                period_end=as_of,
+                units_sold=3,
+                revenue=Decimal("30"),
+                source=IngestionSource.CSV,
+            ),
+        ]
+    )
+    await session.commit()
+
+    totals = await sales_totals(
+        session, organization.id, product_ids=[product.id], window_days=7, as_of=as_of
+    )
+
+    # Six uncovered baseline days (60 units) plus the precise daily row (3), never 70 + 3.
+    assert totals[product.id] == (63, Decimal("630.00"))
 
 
 async def test_signals_are_scoped_to_one_organization(

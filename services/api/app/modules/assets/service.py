@@ -91,6 +91,7 @@ async def upload_asset(
     product_id: uuid.UUID | None = None,
     tags: Sequence[object] | None = None,
     notes: str | None = None,
+    commit: bool = True,
 ) -> Asset:
     """Store bytes at a public URL and record the asset."""
     asset_type = classify_content_type(content_type)
@@ -136,7 +137,10 @@ async def upload_asset(
         notes=notes,
     )
     session.add(asset)
-    await session.commit()
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
     await session.refresh(asset)
     logger.info(
         "asset_uploaded",

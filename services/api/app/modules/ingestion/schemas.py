@@ -33,6 +33,15 @@ class IngestionRunResult(IngestionRunRead):
     duplicate: bool = False
 
 
+class IngestionDeleteResult(BaseModel):
+    """What was removed when an operator deletes an import."""
+
+    deleted_run_id: UUID
+    removed_inventory_snapshots: int
+    removed_sales_records: int
+    products_retained: bool = True
+
+
 class PosAdapterInfo(BaseModel):
     name: str
     implemented: bool

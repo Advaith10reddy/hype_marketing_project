@@ -6,15 +6,18 @@ No test here makes a real LLM call — generation is fully mockable, which `PHAS
 from __future__ import annotations
 
 from datetime import date, timedelta
+from io import BytesIO
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.models import AssetSource, Organization, OrgSettings, RightsStatus
+from app.models import Asset, AssetSource, Organization, OrgSettings, RightsStatus
 from app.modules.assets.schemas import AssetRegister
 from app.modules.assets.service import register_asset
+from app.modules.assets.storage import LocalMediaStorage
 from app.modules.calendars.service import seed_holidays, seed_themes
 from app.modules.decisioning.models import DecisionRun, DecisionRunStatus
 from app.modules.generation.enums import EngagementType, PostType
@@ -31,12 +34,18 @@ from app.modules.generation.service import (
     create_auto_draft,
     create_draft,
     decide_post_shape,
+    generate_artwork_for_draft,
 )
 from app.modules.integrations.llm import (
     FakeLLMClient,
     GeneratedPost,
     LLMError,
     _parse_post,
+)
+from app.modules.integrations.renderer import (
+    CreativeRenderer,
+    NullCreativeRenderer,
+    RenderedCreative,
 )
 from app.workers.router import plan_day_worker
 from tests.factories import add_sales, add_snapshot, make_product
@@ -478,6 +487,289 @@ async def test_the_requested_engagement_type_wins_over_the_models_echo(
 
     assert draft.engagement_type is EngagementType.GUESS_PRICE
     assert draft.generation_meta["engagement_returned"] == "quiz"
+
+
+async def test_local_cutout_creates_reviewable_generated_artwork(
+    session: AsyncSession,
+    organization: Organization,
+    org_settings: OrgSettings,
+    tmp_path: Path,
+) -> None:
+    from PIL import Image
+
+    product = await make_product(session, organization.id, sku="WINE-10181")
+    product.attributes = {"stock_codes": ["10181"]}
+    await session.commit()
+
+    cutout_buffer = BytesIO()
+    Image.new("RGBA", (80, 220), (120, 30, 20, 255)).save(cutout_buffer, format="PNG")
+    (tmp_path / "10181.png").write_bytes(cutout_buffer.getvalue())
+
+    rendered_buffer = BytesIO()
+    Image.new("RGB", (1024, 1024), "navy").save(rendered_buffer, format="PNG")
+
+    class FakeRenderer(CreativeRenderer):
+        name = "fake-openai-social"
+
+        async def render(self, request) -> RenderedCreative:  # type: ignore[no-untyped-def]
+            assert request.product_image_bytes == cutout_buffer.getvalue()
+            return RenderedCreative(
+                image_bytes=rendered_buffer.getvalue(),
+                content_type="image/png",
+                width=1024,
+                height=1024,
+            )
+
+    storage = LocalMediaStorage(tmp_path / "media", "http://cdn.test")
+    draft = await create_draft(
+        session,
+        organization,
+        FakeLLMClient(),
+        DraftRequest(target_date=MONDAY, product_id=product.id),
+        renderer=FakeRenderer(),
+        storage=storage,
+        bottle_cutout_dir=str(tmp_path),
+    )
+
+    asset = (
+        await session.execute(select(Asset).where(Asset.organization_id == organization.id))
+    ).scalar_one()
+    assert asset.source is AssetSource.AI_GENERATED
+    assert asset.rights_status is RightsStatus.UNVERIFIED
+    assert draft.needs_manual_asset is True
+    assert draft.generation_meta["creative"]["cutout_identifier"] == "10181"
+    assert draft.generation_meta["creative"]["status"] == "generated_unverified"
+
+
+async def test_generated_carousel_preserves_all_ordered_frames(
+    session: AsyncSession,
+    organization: Organization,
+    org_settings: OrgSettings,
+    tmp_path: Path,
+) -> None:
+    from PIL import Image
+
+    product = await make_product(session, organization.id, sku="CAROUSEL-1")
+    cutout = BytesIO()
+    Image.new("RGBA", (80, 220), (120, 30, 20, 255)).save(cutout, format="PNG")
+    (tmp_path / "CAROUSEL-1.png").write_bytes(cutout.getvalue())
+
+    frames: list[bytes] = []
+    for color in ("navy", "maroon", "darkgreen"):
+        frame = BytesIO()
+        Image.new("RGB", (1088, 1360), color).save(frame, format="PNG")
+        frames.append(frame.getvalue())
+
+    class FakeCarouselRenderer(CreativeRenderer):
+        name = "fake-openai-social"
+
+        async def render(self, request) -> RenderedCreative:  # type: ignore[no-untyped-def]
+            return (await self.render_set(request))[0]
+
+        async def render_set(self, request) -> list[RenderedCreative]:  # type: ignore[no-untyped-def]
+            return [
+                RenderedCreative(
+                    image_bytes=data,
+                    content_type="image/png",
+                    width=1088,
+                    height=1360,
+                    metadata={
+                        "beat": beat,
+                        "generation_mode": "masked_reference_edit",
+                        "direction": {
+                            "concept_title": "Three-part campaign",
+                            "archetype": "cinematic_hero",
+                        },
+                    },
+                )
+                for data, beat in zip(
+                    frames,
+                    ("hero reveal", "occasion and atmosphere", "product close and call to action"),
+                    strict=True,
+                )
+            ]
+
+    draft = await create_draft(
+        session,
+        organization,
+        FakeLLMClient(),
+        DraftRequest(
+            target_date=MONDAY,
+            product_id=product.id,
+            post_type=PostType.CAROUSEL,
+        ),
+        renderer=FakeCarouselRenderer(),
+        storage=LocalMediaStorage(tmp_path / "media", "http://cdn.test"),
+        bottle_cutout_dir=str(tmp_path),
+    )
+
+    assets = list(
+        (
+            await session.scalars(
+                select(Asset).where(Asset.organization_id == organization.id).order_by(Asset.filename)
+            )
+        ).all()
+    )
+    assert len(draft.asset_ids) == 3
+    assert len(assets) == 3
+    assert draft.asset_ids == [str(asset.id) for asset in assets]
+    assert [slide["beat"] for slide in draft.generation_meta["creative"]["slides"]] == [
+        "hero reveal",
+        "occasion and atmosphere",
+        "product close and call to action",
+    ]
+
+
+async def test_auto_image_post_ranks_only_products_with_cutouts_for_local_evaluation(
+    session: AsyncSession,
+    organization: Organization,
+    org_settings: OrgSettings,
+    tmp_path: Path,
+) -> None:
+    from PIL import Image
+
+    without_image = await make_product(
+        session,
+        organization.id,
+        sku="NO-IMAGE",
+        name="High Margin Without Image",
+        cost="1.00",
+        price="100.00",
+    )
+    with_image = await make_product(
+        session,
+        organization.id,
+        sku="HAS-IMAGE",
+        name="Bottle With Image",
+        cost="20.00",
+        price="30.00",
+    )
+    await add_snapshot(session, without_image, stock=300)
+    await add_snapshot(session, with_image, stock=20)
+
+    cutout_buffer = BytesIO()
+    Image.new("RGBA", (80, 220), (120, 30, 20, 255)).save(cutout_buffer, format="PNG")
+    (tmp_path / "HAS-IMAGE.png").write_bytes(cutout_buffer.getvalue())
+
+    class FakeRenderer(CreativeRenderer):
+        name = "fake-openai-social"
+
+        async def render(self, request) -> RenderedCreative:  # type: ignore[no-untyped-def]
+            assert request.product_image_bytes == cutout_buffer.getvalue()
+            return RenderedCreative(
+                image_bytes=cutout_buffer.getvalue(),
+                content_type="image/png",
+                width=80,
+                height=220,
+            )
+
+    draft = await create_draft(
+        session,
+        organization,
+        FakeLLMClient(),
+        DraftRequest(target_date=MONDAY, post_type=PostType.SINGLE_IMAGE),
+        renderer=FakeRenderer(),
+        storage=LocalMediaStorage(tmp_path / "media", "http://cdn.test"),
+        bottle_cutout_dir=str(tmp_path),
+    )
+
+    run = (await session.execute(select(DecisionRun))).scalar_one()
+    assert draft.product_id == with_image.id
+    assert run.selected_product_id == with_image.id
+    assert run.candidates["media_eligibility_filter"] == {
+        "mode": "local_cutout_required",
+        "matched_products": 1,
+    }
+    assert draft.generation_meta["creative"]["status"] == "generated_unverified"
+    assert draft.generation_meta["creative"]["cutout_filename"] == "HAS-IMAGE.png"
+
+
+async def test_image_post_without_cutout_keeps_copy_and_marks_media_missing(
+    session: AsyncSession,
+    organization: Organization,
+    org_settings: OrgSettings,
+    tmp_path: Path,
+) -> None:
+    product = await make_product(session, organization.id, sku="NO-IMAGE")
+    await add_snapshot(session, product, stock=20)
+    llm = FakeLLMClient()
+
+    draft = await create_draft(
+        session,
+        organization,
+        llm,
+        DraftRequest(
+            target_date=MONDAY,
+            product_id=product.id,
+            post_type=PostType.SINGLE_IMAGE,
+        ),
+        renderer=NullCreativeRenderer(),
+        storage=LocalMediaStorage(tmp_path / "media", "http://cdn.test"),
+        bottle_cutout_dir=str(tmp_path),
+    )
+
+    assert draft.product_id == product.id
+    assert draft.needs_manual_asset is True
+    assert draft.generation_meta["creative"]["status"] == "cutout_not_found"
+    assert len(llm.calls) == 1
+
+
+async def test_missing_cutout_can_retry_artwork_without_reselecting_product(
+    session: AsyncSession,
+    organization: Organization,
+    org_settings: OrgSettings,
+    tmp_path: Path,
+) -> None:
+    from PIL import Image
+
+    product = await make_product(session, organization.id, sku="KEEP-ME")
+    await add_snapshot(session, product, stock=30)
+    storage = LocalMediaStorage(tmp_path / "media", "http://cdn.test")
+    draft = await create_draft(
+        session,
+        organization,
+        FakeLLMClient(),
+        DraftRequest(
+            target_date=MONDAY,
+            product_id=product.id,
+            post_type=PostType.SINGLE_IMAGE,
+        ),
+        renderer=NullCreativeRenderer(),
+        storage=storage,
+        bottle_cutout_dir=str(tmp_path),
+    )
+
+    cutout = BytesIO()
+    Image.new("RGBA", (80, 220), (120, 30, 20, 255)).save(cutout, format="PNG")
+    (tmp_path / "KEEP-ME.png").write_bytes(cutout.getvalue())
+    rendered = BytesIO()
+    Image.new("RGB", (1024, 1024), "navy").save(rendered, format="PNG")
+
+    class FakeRenderer(CreativeRenderer):
+        name = "fake-openai-social"
+
+        async def render(self, request) -> RenderedCreative:  # type: ignore[no-untyped-def]
+            assert request.product_image_bytes == cutout.getvalue()
+            return RenderedCreative(
+                image_bytes=rendered.getvalue(),
+                content_type="image/png",
+                width=1024,
+                height=1024,
+            )
+
+    updated = await generate_artwork_for_draft(
+        session,
+        organization,
+        draft,
+        FakeRenderer(),
+        storage,
+        bottle_cutout_dir=str(tmp_path),
+    )
+
+    assert updated.id == draft.id
+    assert updated.product_id == product.id
+    assert len(updated.asset_ids) == 1
+    assert updated.generation_meta["creative"]["status"] == "generated_unverified"
 
 
 async def test_drafts_are_scoped_to_their_own_organization(

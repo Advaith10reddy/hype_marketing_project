@@ -63,6 +63,22 @@ POST_TYPE_GUIDANCE: dict[PostType, str] = {
     ),
 }
 
+COMMERCIAL_GOAL_GUIDANCE: dict[str, str] = {
+    "auto": "Use the strongest customer-facing product benefit for the occasion.",
+    "maximize_profit": "Lead with quality, distinctiveness, and value. Never mention margin or profit.",
+    "move_overstock": (
+        "Create a timely reason to discover the product. Do not invent discounts, scarcity, or urgency."
+    ),
+    "revive_slow_sellers": (
+        "Use an educational rediscovery angle that gives the customer a concrete new reason to care."
+    ),
+    "promote_fast_sellers": (
+        "Use confident social-proof framing, but do not claim popularity unless the supplied data says it."
+    ),
+    "holiday_campaign": "Connect the product naturally to the occasion without encouraging excess.",
+    "new_arrival": "Present the product as a new discovery and explain what makes it distinctive.",
+}
+
 #: The hard content rules, taken directly from `03-COMPLIANCE-AND-GUARDRAILS.md`. Generation-time
 #: guidance is only the first of two layers — the deterministic Phase 3 checker is the real gate.
 COMPLIANCE_RULES = """\
@@ -140,6 +156,7 @@ class GenerationContext:
     holiday_names: list[str] = field(default_factory=list)
     event_titles: list[str] = field(default_factory=list)
     target_platforms: list[str] = field(default_factory=list)
+    commercial_goal: str = "auto"
     #: From `org_settings.compliance_strings` — the exact wording the checker will look for.
     age_disclaimer: str = "21+ only."
     responsibility_line: str = "Please drink responsibly."
@@ -168,6 +185,12 @@ def build_system_prompt(context: GenerationContext) -> str:
         COMPLIANCE_RULES,
         f"POST FORMAT:\n{POST_TYPE_GUIDANCE.get(context.post_type, '')}",
         f"ENGAGEMENT MECHANIC:\n{ENGAGEMENT_PATTERNS.get(context.engagement_type, '')}",
+        (
+            "COMMERCIAL ANGLE (internal strategy - never name it in the post):\n"
+            + COMMERCIAL_GOAL_GUIDANCE.get(
+                context.commercial_goal, COMMERCIAL_GOAL_GUIDANCE["auto"]
+            )
+        ),
         platform_note,
         _required_strings_block(context),
     ]
@@ -235,6 +258,7 @@ def build_user_content(context: GenerationContext) -> str:
         "nearby_events": context.event_titles,
         "engagement_type": context.engagement_type.value,
         "post_type": context.post_type.value,
+        "commercial_goal": context.commercial_goal,
         "suggested_hashtags": context.default_hashtags,
     }
 

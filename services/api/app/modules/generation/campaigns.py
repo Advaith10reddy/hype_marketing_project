@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError, ValidationFailedError
+from app.modules.assets.storage import MediaStorage
 from app.modules.audit import service as audit_service
 from app.modules.audit.models import AuditAction
 from app.modules.catalog.models import Product, ProductCategory
@@ -27,6 +28,7 @@ from app.modules.generation.enums import PostType
 from app.modules.generation.models import Campaign, CampaignOrigin, CampaignStatus, DraftOrigin
 from app.modules.generation.service import DraftRequest, create_draft
 from app.modules.integrations.llm import LLMClient, LLMError
+from app.modules.integrations.renderer import CreativeRenderer
 from app.modules.organizations.models import Organization
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,9 @@ async def create_campaign_from_prompt(
     prompt: CampaignPrompt,
     *,
     actor_user_id: uuid.UUID | None = None,
+    renderer: CreativeRenderer | None = None,
+    storage: MediaStorage | None = None,
+    bottle_cutout_dir: str | None = None,
 ) -> CampaignResult:
     """Turn one free-text brief into a linked series of drafts."""
     if prompt.post_count < 1 or prompt.post_count > MAX_CAMPAIGN_DRAFTS:
@@ -112,6 +117,9 @@ async def create_campaign_from_prompt(
                     operator_brief=_brief_for(prompt, index),
                     target_platforms=prompt.target_platforms,
                 ),
+                renderer=renderer,
+                storage=storage,
+                bottle_cutout_dir=bottle_cutout_dir,
             )
             draft_ids.append(draft.id)
         except LLMError as exc:

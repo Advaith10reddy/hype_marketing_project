@@ -54,6 +54,8 @@ from app.modules.ingestion.models import (
     SalesRecord,
 )
 from app.modules.integrations.models import (
+    AIConfiguration,
+    ConfiguredAIProvider,
     ExternalService,
     Platform,
     PlatformAccount,
@@ -80,6 +82,7 @@ from app.modules.publishing.models import (
 from app.modules.users.models import User, UserRole
 
 __all__ = [
+    "AIConfiguration",
     "Approval",
     "ApprovalDecision",
     "ApprovalStage",
@@ -96,6 +99,7 @@ __all__ = [
     "CommentIntent",
     "CommentReply",
     "ComplianceStatus",
+    "ConfiguredAIProvider",
     "DecisionRun",
     "DecisionRunStatus",
     "DraftOrigin",

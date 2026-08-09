@@ -1,9 +1,13 @@
 """Authentication and org scoping.
 
-The frontend's auth provider issues the JWT; this service verifies it against the provider's JWKS and then
-resolves our own `users` row. **The database is the source of truth for role and organization** — never the
-token claims. That keeps role changes (and the handover reassignment of `dev_*` roles to client staff)
-instant and auditable, and means a stale token can't carry stale privileges.
+Identity is database-backed: `POST /auth/login` verifies an email/password pair against the `users`
+table and mints an access token this service signs itself (`core/tokens.py`). There is no external
+identity provider in the request path.
+
+What did **not** change when Clerk was removed: **the database is the source of truth for role and
+organization** — never the token claims. The token names a user; every request re-reads that user's
+row. That keeps role changes (and the handover reassignment of `dev_*` roles to client staff) instant
+and auditable, and means a token minted before a demotion cannot carry the old privileges.
 """
 
 from __future__ import annotations
@@ -11,11 +15,9 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import UUID
 
-import jwt
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
@@ -24,8 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.db import get_session
 from app.core.errors import ForbiddenError, UnauthorizedError
-from app.core.jwks import JwksClient
 from app.core.logging import organization_id_var, user_id_var
+from app.core.tokens import decode_access_token
 from app.modules.users.models import CLIENT_ROLES, DEV_ROLES, User, UserRole
 
 logger = logging.getLogger(__name__)
@@ -45,7 +47,8 @@ class Principal:
     organization_id: UUID | None
     role: UserRole
     email: str
-    auth_provider_id: str | None
+    display_name: str | None = None
+    auth_provider_id: str | None = None
 
     @property
     def is_dev(self) -> bool:
@@ -56,71 +59,51 @@ class Principal:
         return self.role in CLIENT_ROLES
 
 
-@lru_cache(maxsize=1)
-def get_jwks_client() -> JwksClient:
-    settings = get_settings()
-    if not settings.auth_jwks_url:
-        raise UnauthorizedError("Authentication is not configured on this service")
-    return JwksClient(settings.auth_jwks_url, cache_seconds=settings.auth_jwks_cache_seconds)
+def principal_from_user(user: User) -> Principal:
+    return Principal(
+        user_id=user.id,
+        organization_id=user.organization_id,
+        role=user.role,
+        email=user.email,
+        display_name=user.display_name,
+        auth_provider_id=user.auth_provider_id,
+    )
 
 
-async def verify_token(token: str, settings: Settings) -> dict[str, Any]:
-    """Verify signature, issuer, audience, and expiry. Returns the claims."""
-    try:
-        kid = jwt.get_unverified_header(token).get("kid")
-    except jwt.PyJWTError as exc:
-        raise UnauthorizedError("Malformed authentication token") from exc
-    if not kid:
-        raise UnauthorizedError("Authentication token has no key id")
-
-    signing_key = await get_jwks_client().get_signing_key(kid)
-    try:
-        claims: dict[str, Any] = jwt.decode(
-            token,
-            key=signing_key.key,
-            algorithms=["RS256", "ES256"],
-            audience=settings.auth_audience,
-            issuer=settings.auth_issuer,
-            leeway=settings.auth_leeway_seconds,
-            options={"require": ["exp", "iss", "sub"]},
+async def load_active_user(session: AsyncSession, user_id: UUID) -> User:
+    """The user a verified token names, or a 403 explaining why they cannot be admitted."""
+    user = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if user is None:
+        # The token verified, so it was ours — the row is simply gone (deleted after a handover).
+        raise ForbiddenError(
+            "This account has not been provisioned for PourCast",
+            code="user_not_provisioned",
         )
-    except jwt.ExpiredSignatureError as exc:
-        raise UnauthorizedError("Authentication token has expired") from exc
-    except jwt.PyJWTError as exc:
-        # Deliberately vague to the caller; the reason is in the logs.
-        logger.info("token_rejected", extra={"reason": type(exc).__name__})
-        raise UnauthorizedError("Authentication token is invalid") from exc
-    return claims
+    _assert_active(user)
+    return user
 
 
-async def resolve_user(session: AsyncSession, *, subject: str, email: str | None) -> User:
-    """Map an auth-provider subject to our `users` row.
+async def resolve_dev_subject(session: AsyncSession, subject: str) -> User:
+    """Local-only bypass path: map `Bearer dev:<auth_provider_id>` to a provisioned row.
 
-    First sign-in binds the subject to a pre-provisioned row matched by email. Users are provisioned by
-    an admin (or the seed script), never auto-created — this is a regulated-category control room, so
-    "anyone with a valid token gets in" is not acceptable.
+    Users are provisioned by an admin (or the seed script), never auto-created — this is a regulated-
+    category control room, so "anyone with a token gets in" is not acceptable.
     """
     user = (
         await session.execute(select(User).where(User.auth_provider_id == subject))
     ).scalar_one_or_none()
-
-    if user is None and email:
-        user = (
-            await session.execute(select(User).where(User.email == email.lower()))
-        ).scalar_one_or_none()
-        if user is not None and user.auth_provider_id is None:
-            user.auth_provider_id = subject
-            await session.commit()
-            logger.info("user_linked_to_auth_provider", extra={"user_id": str(user.id)})
-
     if user is None:
         raise ForbiddenError(
             "This account has not been provisioned for PourCast",
             code="user_not_provisioned",
         )
+    _assert_active(user)
+    return user
+
+
+def _assert_active(user: User) -> None:
     if not user.is_active:
         raise ForbiddenError("This account has been deactivated", code="user_inactive")
-    return user
 
 
 async def get_current_principal(
@@ -139,23 +122,13 @@ async def get_current_principal(
         if not settings.dev_bypass_enabled:
             raise UnauthorizedError("Authentication token is invalid")
         subject = token.removeprefix(DEV_TOKEN_PREFIX)
-        email = None
         logger.warning("dev_auth_bypass_used", extra={"subject": subject})
+        user = await resolve_dev_subject(session, subject)
     else:
-        claims = await verify_token(token, settings)
-        subject = str(claims["sub"])
-        raw_email = claims.get("email")
-        email = str(raw_email).lower() if raw_email else None
+        claims = decode_access_token(token, settings)
+        user = await load_active_user(session, claims.user_id)
 
-    user = await resolve_user(session, subject=subject, email=email)
-
-    principal = Principal(
-        user_id=user.id,
-        organization_id=user.organization_id,
-        role=user.role,
-        email=user.email,
-        auth_provider_id=user.auth_provider_id,
-    )
+    principal = principal_from_user(user)
     request.state.principal = principal
     user_id_var.set(str(principal.user_id))
     organization_id_var.set(str(principal.organization_id) if principal.organization_id else None)

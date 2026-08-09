@@ -23,8 +23,10 @@ from app.modules.catalog.router import router as catalog_router
 from app.modules.decisioning.router import router as decisioning_router
 from app.modules.generation.router import router as generation_router
 from app.modules.health.router import router as health_router
+from app.modules.identity.router import auth_router
 from app.modules.identity.router import router as identity_router
 from app.modules.ingestion.router import router as ingestion_router
+from app.modules.integrations.configuration_router import router as ai_configuration_router
 from app.modules.optimization.router import router as optimization_router
 from app.modules.publishing.router import router as publishing_router
 from app.workers.router import router as workers_router
@@ -79,9 +81,12 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
 
     app.include_router(health_router)
+    # Unauthenticated by design: this is where a session begins.
+    app.include_router(auth_router)
     app.include_router(identity_router)
     app.include_router(catalog_router)
     app.include_router(ingestion_router)
+    app.include_router(ai_configuration_router)
     app.include_router(calendars_router)
     app.include_router(assets_router)
     app.include_router(generation_router)

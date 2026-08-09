@@ -40,6 +40,9 @@ class CandidateRead(BaseModel):
     score: float
     components: dict[str, float]
     reasons: list[str]
+    confidence: str
+    confidence_score: float
+    metrics: dict[str, Any]
 
 
 class ScorePreviewResponse(BaseModel):
@@ -47,5 +50,7 @@ class ScorePreviewResponse(BaseModel):
     theme: str | None
     focus_category: str | None
     weights: dict[str, Any]
+    campaign_goal: str
+    category_opportunities: list[dict[str, Any]]
     candidates: list[CandidateRead]
     excluded: list[dict[str, Any]]

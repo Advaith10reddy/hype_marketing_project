@@ -12,18 +12,40 @@ from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated, Any
 
-from pydantic import Field, computed_field, field_validator, model_validator
+from pydantic import Field, SecretStr, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # A publicly-known key so local development and tests work with zero setup. It is rejected outside
 # ENV=local, which is the only thing that makes it safe.
 LOCAL_DEV_KEK = "bG9jYWwtZGV2LWtleS1kby1ub3QtdXNlLWluLXByb2Q="
 
+# Same bargain for the access-token signing secret: zero-setup locally, refused everywhere else.
+LOCAL_DEV_TOKEN_SECRET = "local-dev-token-secret-do-not-use-in-prod"  # noqa: S105
+
+#: Shortest signing secret a deployed environment may use. 32 chars of real entropy is the floor for
+#: HMAC-SHA256; anything less is guessable offline from a single captured token.
+MIN_TOKEN_SECRET_LENGTH = 32
+
 
 class Environment(StrEnum):
     LOCAL = "local"
     STAGING = "staging"
     PRODUCTION = "production"
+
+
+class AIProvider(StrEnum):
+    """Provider selection for generation.
+
+    ``auto`` preserves the existing deployment behaviour: Vertex when GCP is configured and the
+    deterministic fake locally. Explicit providers may also be selected through an encrypted,
+    organization-scoped dashboard configuration.
+    """
+
+    AUTO = "auto"
+    VERTEX = "vertex"
+    OPENAI = "openai"
+    GEMINI = "gemini"
+    CUSTOM = "custom"
 
 
 class Settings(BaseSettings):
@@ -46,10 +68,13 @@ class Settings(BaseSettings):
     db_max_overflow: int = 5
 
     # --- Auth -------------------------------------------------------------
-    auth_jwks_url: str | None = None
-    auth_issuer: str | None = None
-    auth_audience: str | None = None
-    auth_jwks_cache_seconds: int = 600
+    # Access tokens are minted and verified by this service against the `users` table. There is no
+    # external identity provider in the request path.
+    auth_token_secret: SecretStr = SecretStr(LOCAL_DEV_TOKEN_SECRET)
+    auth_access_token_ttl_seconds: int = Field(default=86400, ge=60, le=60 * 60 * 24 * 30)
+    # Not secrets — the issuer/audience pair a token must carry to be accepted here.
+    auth_token_issuer: str = "pourcast-api"  # noqa: S105
+    auth_token_audience: str = "pourcast-api"  # noqa: S105
     auth_leeway_seconds: int = 30
     auth_dev_bypass: bool = False
 
@@ -88,6 +113,37 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.7
     creative_renderer_api_key: str | None = None
     creative_renderer_url: str | None = None
+
+    # --- AI provider fallbacks --------------------------------------------
+    ai_provider: AIProvider = AIProvider.AUTO
+    openai_api_key: SecretStr | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_text_model: str = "gpt-5.6-sol"
+    openai_image_model: str = "gpt-image-2"
+    openai_image_size: str = "1024x1024"
+    openai_image_quality: str = "medium"
+    # Direct Gemini API. Vertex remains available separately for GCP-native deployments.
+    gemini_api_key: SecretStr | None = None
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    gemini_text_model: str = "gemini-2.5-flash"
+    gemini_image_model: str = "gemini-2.5-flash-image"
+    # OpenAI-compatible endpoint for other providers.
+    custom_ai_api_key: SecretStr | None = None
+    custom_ai_base_url: str = ""
+    custom_ai_text_model: str = ""
+    custom_ai_image_model: str = ""
+    # Optional encrypted per-organization service account is overlaid here at request time.
+    vertex_service_account_json: SecretStr | None = None
+    # Kept behind the same client boundary for later experiments; social-post generation does not
+    # invoke video generation.
+    openai_video_model: str = ""
+    openai_video_size: str = "1280x720"
+    openai_video_seconds: int = Field(default=8, ge=1, le=20)
+    openai_video_poll_interval_seconds: float = Field(default=5.0, ge=0)
+    openai_video_poll_timeout_seconds: float = Field(default=600.0, gt=0)
+    # A server-side directory, never accepted from an HTTP request. In local OpenAI mode the selected
+    # product's SKU/Stock Code is resolved to <identifier>.(png|jpg|jpeg|webp) on demand.
+    local_bottle_cutout_dir: str | None = None
 
     # --- Publishing -------------------------------------------------------
     meta_api_version: str = "v21.0"
@@ -130,6 +186,42 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_environment_invariants(self) -> Settings:
+        if self.ai_provider is AIProvider.OPENAI and (
+            self.openai_api_key is None or not self.openai_api_key.get_secret_value().strip()
+        ):
+            raise ValueError("Set OPENAI_API_KEY when AI_PROVIDER=openai")
+        if self.ai_provider is AIProvider.OPENAI and not all(
+            value.strip()
+            for value in (self.openai_base_url, self.openai_text_model, self.openai_image_model)
+        ):
+            raise ValueError("Set OpenAI base URL, text model, and image model")
+        if self.ai_provider is AIProvider.GEMINI and (
+            self.gemini_api_key is None or not self.gemini_api_key.get_secret_value().strip()
+        ):
+            raise ValueError("Set GEMINI_API_KEY when AI_PROVIDER=gemini")
+        if self.ai_provider is AIProvider.GEMINI and not all(
+            value.strip()
+            for value in (self.gemini_base_url, self.gemini_text_model, self.gemini_image_model)
+        ):
+            raise ValueError("Set Gemini base URL, text model, and image model")
+        if self.ai_provider is AIProvider.CUSTOM:
+            if (
+                self.custom_ai_api_key is None
+                or not self.custom_ai_api_key.get_secret_value().strip()
+            ):
+                raise ValueError("Set CUSTOM_AI_API_KEY when AI_PROVIDER=custom")
+            if not all(
+                value.strip()
+                for value in (
+                    self.custom_ai_base_url,
+                    self.custom_ai_text_model,
+                    self.custom_ai_image_model,
+                )
+            ):
+                raise ValueError(
+                    "Set CUSTOM_AI_BASE_URL, CUSTOM_AI_TEXT_MODEL, and CUSTOM_AI_IMAGE_MODEL "
+                    "when AI_PROVIDER=custom"
+                )
         if self.env is Environment.LOCAL:
             return self
 
@@ -140,18 +232,15 @@ class Settings(BaseSettings):
                 f"ENCRYPTION_KEY is the public local development key; ENV={self.env} needs a real "
                 "KEK from Secret Manager"
             )
-        missing = [
-            name
-            for name, value in (
-                ("AUTH_JWKS_URL", self.auth_jwks_url),
-                ("AUTH_ISSUER", self.auth_issuer),
-                ("AUTH_AUDIENCE", self.auth_audience),
-            )
-            if not value
-        ]
-        if missing:
+        secret = self.auth_token_secret.get_secret_value()
+        if secret == LOCAL_DEV_TOKEN_SECRET:
             raise ValueError(
-                f"Missing required auth settings for ENV={self.env}: {', '.join(missing)}"
+                f"AUTH_TOKEN_SECRET is the public local development secret; ENV={self.env} needs a "
+                "real secret from Secret Manager"
+            )
+        if len(secret.strip()) < MIN_TOKEN_SECRET_LENGTH:
+            raise ValueError(
+                f"AUTH_TOKEN_SECRET must be at least {MIN_TOKEN_SECRET_LENGTH} characters"
             )
         if not self.sqlalchemy_url:
             raise ValueError("Set DATABASE_URL")

@@ -34,6 +34,7 @@ from app.modules.approvals.schemas import (
     ScheduleIntentRequest,
 )
 from app.modules.approvals.service import EditPayload
+from app.modules.assets.storage import MediaStorage, get_storage
 from app.modules.audit import service as audit_service
 from app.modules.audit.models import AuditAction
 from app.modules.catalog.models import ProductCategory
@@ -42,13 +43,16 @@ from app.modules.generation import campaigns as campaigns_service
 from app.modules.generation import service as generation_service
 from app.modules.generation.campaigns import CampaignPrompt
 from app.modules.generation.schemas import CampaignRead, PostDraftRead
+from app.modules.integrations.configuration import effective_ai_settings
 from app.modules.integrations.llm import get_llm_client
+from app.modules.integrations.renderer import NullCreativeRenderer, get_creative_renderer
 from app.modules.organizations.models import Organization
 
 router = APIRouter(tags=["approvals"])
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
+Storage = Annotated[MediaStorage, Depends(get_storage)]
 
 
 async def _organization(session: AsyncSession, organization_id: UUID) -> Organization:
@@ -188,11 +192,12 @@ async def regenerate(
     settings: SettingsDep,
 ) -> PostDraftRead:
     draft = await generation_service.get_draft(session, organization_id, draft_id)
+    runtime_settings = await effective_ai_settings(session, organization_id, settings)
     updated = await service.regenerate(
         session,
         draft,
         principal,
-        get_llm_client(settings, session=session, organization_id=organization_id),
+        get_llm_client(runtime_settings, session=session, organization_id=organization_id),
         feedback=payload.feedback,
     )
     return PostDraftRead.model_validate(updated)
@@ -274,8 +279,10 @@ async def prompt_campaign(
     organization_id: EditorOrgId,
     session: Session,
     settings: SettingsDep,
+    storage: Storage,
 ) -> CampaignPromptResponse:
     organization = await _organization(session, organization_id)
+    runtime_settings = await effective_ai_settings(session, organization.id, settings)
 
     focus_category = None
     if payload.focus_category:
@@ -288,10 +295,14 @@ async def prompt_campaign(
                 code="invalid_category",
             ) from exc
 
+    candidate_renderer = get_creative_renderer(
+        runtime_settings, session=session, organization_id=organization.id
+    )
+    renderer = None if isinstance(candidate_renderer, NullCreativeRenderer) else candidate_renderer
     result = await campaigns_service.create_campaign_from_prompt(
         session,
         organization,
-        get_llm_client(settings, session=session, organization_id=organization.id),
+        get_llm_client(runtime_settings, session=session, organization_id=organization.id),
         CampaignPrompt(
             name=payload.name,
             prompt_text=payload.prompt_text,
@@ -303,6 +314,9 @@ async def prompt_campaign(
             target_platforms=payload.target_platforms,
         ),
         actor_user_id=principal.user_id,
+        renderer=renderer,
+        storage=storage if renderer is not None else None,
+        bottle_cutout_dir=runtime_settings.local_bottle_cutout_dir,
     )
 
     return CampaignPromptResponse(

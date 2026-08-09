@@ -19,11 +19,21 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import NotFoundError
+from app.core.errors import NotFoundError, ValidationFailedError
+from app.modules.assets import service as assets_service
+from app.modules.assets.models import AssetSource, RightsStatus
+from app.modules.assets.storage import MediaStorage
 from app.modules.calendars.models import Theme
-from app.modules.catalog.models import Product
+from app.modules.catalog.models import Product, ProductCategory
+from app.modules.decisioning.enums import CampaignGoal
 from app.modules.decisioning.service import build_context, run_decision
-from app.modules.generation.asset_selection import select_assets
+from app.modules.generation.asset_selection import AssetSelection, select_assets
+from app.modules.generation.cutouts import (
+    available_cutout_identifiers,
+    find_bottle_cutout,
+    product_has_cutout,
+    product_identifiers,
+)
 from app.modules.generation.enums import EngagementType, PostType
 from app.modules.generation.models import ComplianceStatus, DraftOrigin, DraftStatus, PostDraft
 from app.modules.generation.prompts import (
@@ -34,6 +44,7 @@ from app.modules.generation.prompts import (
     ensure_compliance_strings,
 )
 from app.modules.integrations.llm import LLMClient, LLMResult
+from app.modules.integrations.renderer import CreativeRenderer, RenderRequest
 from app.modules.optimization.service import (
     guidance_lines,
     preferred_shape,
@@ -42,6 +53,10 @@ from app.modules.optimization.service import (
 from app.modules.organizations.models import Organization, OrgSettings
 
 logger = logging.getLogger(__name__)
+
+# Temporary local-evaluation policy: score only products for which this machine can produce finished
+# image artwork. Set this to False when the cutout library is no longer a selection prerequisite.
+REQUIRE_LOCAL_CUTOUT_FOR_AUTO_IMAGE_POSTS = True
 
 DEFAULT_AGE_DISCLAIMER = "21+ only."
 DEFAULT_RESPONSIBILITY_LINE = "Please drink responsibly."
@@ -70,6 +85,8 @@ class DraftRequest:
     automation_key: str | None = None
     operator_brief: str | None = None
     target_platforms: list[str] | None = None
+    focus_category: ProductCategory | None = None
+    campaign_goal: CampaignGoal = CampaignGoal.AUTO
 
 
 def local_weekday(target_date: date, timezone: str) -> int:
@@ -141,6 +158,7 @@ async def build_generation_context(
     engagement_type: EngagementType,
     target_platforms: list[str],
     operator_brief: str | None = None,
+    campaign_goal: CampaignGoal = CampaignGoal.AUTO,
 ) -> GenerationContext:
     settings_row = await _load_settings(session, organization.id)
     age, responsibility, required_hashtags = _compliance_strings(settings_row)
@@ -172,6 +190,7 @@ async def build_generation_context(
         holiday_names=[holiday.name for holiday in scoring_context.holidays[:3]],
         event_titles=[event.title for event in scoring_context.events[:3]],
         target_platforms=target_platforms,
+        commercial_goal=campaign_goal.value,
         age_disclaimer=age,
         responsibility_line=responsibility,
         required_hashtags=required_hashtags,
@@ -186,11 +205,223 @@ async def build_generation_context(
     )
 
 
+async def _render_local_social_creative(
+    session: AsyncSession,
+    organization: Organization,
+    renderer: CreativeRenderer,
+    storage: MediaStorage,
+    *,
+    bottle_cutout_dir: str,
+    product: Product,
+    context: GenerationContext,
+    headline: str | None,
+    cta: str | None,
+) -> tuple[AssetSelection | None, dict[str, Any]]:
+    """Render an ordered, reviewable creative set from the exact stock-code cutout.
+
+    The result is deliberately ``unverified``. It can be previewed immediately, but the existing
+    compliance gate still requires a reviewer to clear it before approval or publishing.
+    """
+    cutout = find_bottle_cutout(bottle_cutout_dir, product)
+    if cutout is None:
+        return None, {
+            "provider": renderer.name,
+            "status": "cutout_not_found",
+            "sku": product.sku,
+            "identifiers_checked": product_identifiers(product),
+            "expected_filename": f"{product.sku}.png",
+            "message": (
+                "The commercially selected product has no cutout yet. Add an image named with its SKU; "
+                "the engine did not substitute a weaker product."
+            ),
+        }
+
+    import anyio
+
+    cutout_bytes = await anyio.to_thread.run_sync(cutout.path.read_bytes)
+    disclaimer = f"{context.age_disclaimer} {context.responsibility_line}".strip()
+    recent_creatives = await _recent_creative_signatures(session, organization.id)
+    try:
+        rendered_set = await renderer.render_set(
+            RenderRequest(
+                template_id="premium-product-feature-v1",
+                product_image_url=None,
+                product_image_bytes=cutout_bytes,
+                product_image_content_type=cutout.content_type,
+                product_name=product.name,
+                price=(
+                    str(product.price)
+                    if context.may_mention_price and product.price is not None
+                    else None
+                ),
+                theme_label=context.theme_label,
+                disclaimer=disclaimer,
+                headline=headline,
+                cta=cta,
+                store_name=organization.name,
+                extra={
+                    "category": product.category.value,
+                    "subcategory": product.subcategory,
+                    "brand": product.brand,
+                    "region": product.region,
+                    "holiday_names": context.holiday_names,
+                    "target_platforms": context.target_platforms,
+                    "target_date": context.target_date.isoformat(),
+                    "post_type": context.post_type.value,
+                    "campaign_goal": context.commercial_goal,
+                    "recent_creatives": recent_creatives,
+                },
+            )
+        )
+    except Exception as exc:
+        logger.exception(
+            "social_creative_render_failed",
+            extra={"product_id": str(product.id), "provider": renderer.name},
+        )
+        return None, {
+            "provider": renderer.name,
+            "status": "failed",
+            "error": str(exc)[:300] or type(exc).__name__,
+            "cutout_identifier": cutout.identifier,
+        }
+
+    if not rendered_set:
+        return None, {
+            "provider": renderer.name,
+            "status": "failed",
+            "error": "The renderer returned no creative frames",
+            "cutout_identifier": cutout.identifier,
+        }
+
+    assets = []
+    slide_meta: list[dict[str, Any]] = []
+    for index, rendered in enumerate(rendered_set, start=1):
+        archetype = str(
+            (rendered.metadata.get("direction") or {}).get("archetype") or "directed"
+        )
+        asset = await assets_service.upload_asset(
+            session,
+            storage,
+            organization_id=organization.id,
+            data=rendered.image_bytes,
+            filename=(
+                f"social-{product.sku}-{context.target_date.isoformat()}-{index:02d}.png"
+            ),
+            content_type=rendered.content_type,
+            source=AssetSource.AI_GENERATED,
+            rights_status=RightsStatus.UNVERIFIED,
+            product_id=product.id,
+            tags=[
+                "generated-social-post",
+                f"provider:{renderer.name}",
+                f"cutout:{cutout.identifier}",
+                f"slide:{index}",
+                f"archetype:{archetype}",
+            ],
+            notes=(
+                f"Generated with {renderer.name} from local cutout {cutout.path.name}. "
+                "Review the artwork and clear its rights before publishing."
+            ),
+            commit=False,
+        )
+        assets.append(asset)
+        slide_meta.append(
+            {
+                "asset_id": str(asset.id),
+                "index": index,
+                "beat": rendered.metadata.get("beat"),
+                "generation_mode": rendered.metadata.get("generation_mode"),
+                "width": rendered.width,
+                "height": rendered.height,
+            }
+        )
+    first_rendered = rendered_set[0]
+    first_asset = assets[0]
+    return (
+        AssetSelection(
+            asset_ids=[asset.id for asset in assets],
+            needs_manual_asset=True,
+            note="Generated artwork is ready for review; clear every frame before approval.",
+        ),
+        {
+            "provider": renderer.name,
+            "status": "generated_unverified",
+            "asset_id": str(first_asset.id),
+            "asset_ids": [str(asset.id) for asset in assets],
+            "cutout_identifier": cutout.identifier,
+            "cutout_filename": cutout.path.name,
+            "width": first_rendered.width,
+            "height": first_rendered.height,
+            "render_mode": first_rendered.metadata.get("generation_mode"),
+            "direction": first_rendered.metadata.get("direction"),
+            "director_fallback": first_rendered.metadata.get("director_fallback"),
+            "slides": slide_meta,
+        },
+    )
+
+
+async def _recent_creative_signatures(
+    session: AsyncSession, organization_id: uuid.UUID
+) -> list[dict[str, Any]]:
+    """Small diversity memory supplied to the creative director and deterministic fallback."""
+    drafts = list(
+        (
+            await session.scalars(
+                select(PostDraft)
+                .where(PostDraft.organization_id == organization_id)
+                .order_by(PostDraft.created_at.desc())
+                .limit(12)
+            )
+        ).all()
+    )
+    signatures: list[dict[str, Any]] = []
+    for draft in drafts:
+        creative = (draft.generation_meta or {}).get("creative")
+        direction = creative.get("direction") if isinstance(creative, dict) else None
+        if not isinstance(direction, dict):
+            continue
+        signatures.append(
+            {
+                key: direction.get(key)
+                for key in ("concept_title", "archetype", "composition", "palette")
+            }
+        )
+    return signatures
+
+
+async def _products_with_local_cutouts(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    bottle_cutout_dir: str,
+) -> set[uuid.UUID]:
+    """Find active products whose SKU or stock-code alias has a supported local image."""
+    available = available_cutout_identifiers(bottle_cutout_dir)
+    if not available:
+        return set()
+    products = list(
+        (
+            await session.execute(
+                select(Product).where(
+                    Product.organization_id == organization_id,
+                    Product.active.is_(True),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {product.id for product in products if product_has_cutout(product, available)}
+
+
 async def create_draft(
     session: AsyncSession,
     organization: Organization,
     llm: LLMClient,
     request: DraftRequest,
+    *,
+    renderer: CreativeRenderer | None = None,
+    storage: MediaStorage | None = None,
+    bottle_cutout_dir: str | None = None,
 ) -> PostDraft:
     """Produce one draft. Either it is fully created or nothing is written."""
     weekday = local_weekday(request.target_date, organization.timezone)
@@ -199,26 +430,7 @@ async def create_draft(
     theme: Theme | None = None
     rationale: str | None = None
     decision_run_id: uuid.UUID | None = None
-
-    if request.product_id is not None:
-        product = (
-            await session.execute(
-                select(Product).where(
-                    Product.id == request.product_id,
-                    Product.organization_id == organization.id,
-                )
-            )
-        ).scalar_one_or_none()
-        if product is None:
-            raise NotFoundError("Product not found")
-    elif request.origin is DraftOrigin.AUTO:
-        run, candidate = await run_decision(session, organization, request.target_date)
-        decision_run_id = run.id
-        rationale = run.rationale
-        if candidate is not None:
-            product = (
-                await session.execute(select(Product).where(Product.id == candidate.product_id))
-            ).scalar_one_or_none()
+    decision_summary: dict[str, Any] | None = None
 
     if request.theme_id is not None:
         theme = (
@@ -247,6 +459,86 @@ async def create_draft(
         learned_engagement=learned_engagement,
     )
     platforms = request.target_platforms or list(DEFAULT_PLATFORMS)
+    if request.product_id is not None:
+        product = (
+            await session.execute(
+                select(Product).where(
+                    Product.id == request.product_id,
+                    Product.organization_id == organization.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if product is None:
+            raise NotFoundError("Product not found")
+    elif request.origin is DraftOrigin.AUTO:
+        eligible_product_ids: set[uuid.UUID] | None = None
+        cutout_filter_applied = (
+            REQUIRE_LOCAL_CUTOUT_FOR_AUTO_IMAGE_POSTS
+            and renderer is not None
+            and bool(bottle_cutout_dir)
+            and post_type not in {PostType.REEL, PostType.VIDEO}
+        )
+        if cutout_filter_applied:
+            eligible_product_ids = await _products_with_local_cutouts(
+                session,
+                organization.id,
+                bottle_cutout_dir or "",
+            )
+        run, candidate = await run_decision(
+            session,
+            organization,
+            request.target_date,
+            eligible_product_ids=eligible_product_ids,
+            focus_category_override=request.focus_category,
+            campaign_goal=request.campaign_goal,
+        )
+        if cutout_filter_applied:
+            run.candidates = {
+                **dict(run.candidates or {}),
+                "media_eligibility_filter": {
+                    "mode": "local_cutout_required",
+                    "matched_products": len(eligible_product_ids or ()),
+                },
+            }
+        decision_run_id = run.id
+        rationale = run.rationale
+        decision_payload = dict(run.candidates or {})
+        ranked_candidates = list(decision_payload.get("candidates", []))
+        if candidate is not None:
+            selected_id = str(candidate.product_id)
+            ranked_candidates.sort(
+                key=lambda item: 0 if str(item.get("product_id")) == selected_id else 1
+            )
+        decision_summary = {
+            "campaign_goal": decision_payload.get("campaign_goal"),
+            "requested_category": decision_payload.get("requested_category"),
+            "selected_category": decision_payload.get("selected_category"),
+            "category_selection_mode": decision_payload.get("category_selection_mode"),
+            "category_opportunities": decision_payload.get("category_opportunities", [])[:5],
+            "alternatives": ranked_candidates[:3],
+            "confidence": decision_payload.get("decision_confidence", "low"),
+            "confidence_score": decision_payload.get("decision_confidence_score", 0.0),
+        }
+        if candidate is not None:
+            product = (
+                await session.execute(select(Product).where(Product.id == candidate.product_id))
+            ).scalar_one_or_none()
+
+        elif cutout_filter_applied:
+            category_text = (
+                f" in {request.focus_category.value}" if request.focus_category is not None else ""
+            )
+            raise ValidationFailedError(
+                "No eligible in-stock product"
+                f"{category_text} has a matching SKU image in the configured cutout folder.",
+                code="no_image_ready_product",
+            )
+
+        elif request.focus_category is not None:
+            raise ValidationFailedError(
+                f"No eligible in-stock product was found in {request.focus_category.value}.",
+                code="no_eligible_product_in_category",
+            )
 
     context = await build_generation_context(
         session,
@@ -258,6 +550,7 @@ async def create_draft(
         engagement_type=engagement_type,
         target_platforms=platforms,
         operator_brief=request.operator_brief,
+        campaign_goal=request.campaign_goal,
     )
 
     system_prompt = build_system_prompt(context)
@@ -277,6 +570,34 @@ async def create_draft(
         post_type=post_type,
     )
 
+    creative_meta: dict[str, Any] | None = None
+    if (
+        renderer is not None
+        and storage is not None
+        and bottle_cutout_dir
+        and product is not None
+        and post_type not in {PostType.REEL, PostType.VIDEO}
+    ):
+        generated_selection, creative_meta = await _render_local_social_creative(
+            session,
+            organization,
+            renderer,
+            storage,
+            bottle_cutout_dir=bottle_cutout_dir,
+            product=product,
+            context=context,
+            headline=result.post.hook,
+            cta=result.post.cta,
+        )
+        if generated_selection is not None:
+            selection = generated_selection
+        elif not selection.needs_manual_asset and creative_meta.get("status") == "cutout_not_found":
+            creative_meta = {
+                **creative_meta,
+                "status": "using_cleared_library_asset",
+                "message": "No local cutout was found; an existing cleared product asset was used.",
+            }
+
     generation_meta: dict[str, Any] = {
         **result.usage.as_dict(),
         "hook": result.post.hook,
@@ -284,11 +605,16 @@ async def create_draft(
         "asset_note": selection.note,
         "engagement_requested": engagement_type.value,
         "engagement_returned": result.post.engagement_type.value,
+        "campaign_goal": request.campaign_goal.value,
     }
     if rationale:
         generation_meta["decision_rationale"] = rationale
     if decision_run_id:
         generation_meta["decision_run_id"] = str(decision_run_id)
+    if decision_summary is not None:
+        generation_meta["decision"] = decision_summary
+    if creative_meta is not None:
+        generation_meta["creative"] = creative_meta
     if context.prompt_refinement_version:
         # Which learned guidance produced this draft. Without it, "has the copy got better" is a matter
         # of opinion rather than something the approval-without-edits rate can answer per version.
@@ -346,6 +672,100 @@ async def create_draft(
     return draft
 
 
+async def generate_artwork_for_draft(
+    session: AsyncSession,
+    organization: Organization,
+    draft: PostDraft,
+    renderer: CreativeRenderer,
+    storage: MediaStorage,
+    *,
+    bottle_cutout_dir: str | None,
+) -> PostDraft:
+    """Retry only the media step after a missing SKU cutout has been supplied."""
+    if draft.product_id is None:
+        raise ValidationFailedError(
+            "This draft has no selected product to render.", code="draft_has_no_product"
+        )
+    if draft.post_type in {PostType.REEL, PostType.VIDEO}:
+        raise ValidationFailedError(
+            "Reels and videos require video media rather than a bottle-image render.",
+            code="video_media_required",
+        )
+    product = (
+        await session.execute(
+            select(Product).where(
+                Product.id == draft.product_id,
+                Product.organization_id == organization.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if product is None:
+        raise NotFoundError("Product not found")
+
+    theme = None
+    if draft.theme_id is not None:
+        theme = (
+            await session.execute(
+                select(Theme).where(
+                    Theme.id == draft.theme_id,
+                    Theme.organization_id == organization.id,
+                )
+            )
+        ).scalar_one_or_none()
+
+    raw_goal = str((draft.generation_meta or {}).get("campaign_goal") or CampaignGoal.AUTO.value)
+    try:
+        campaign_goal = CampaignGoal(raw_goal)
+    except ValueError:
+        campaign_goal = CampaignGoal.AUTO
+    context = await build_generation_context(
+        session,
+        organization,
+        target_date=draft.target_date,
+        product=product,
+        theme=theme,
+        post_type=draft.post_type,
+        engagement_type=draft.engagement_type,
+        target_platforms=[str(value) for value in draft.target_platforms],
+        campaign_goal=campaign_goal,
+    )
+    headline = (
+        str((draft.generation_meta or {}).get("hook") or "").strip()
+        or draft.caption.splitlines()[0]
+    )
+    selection, creative_meta = await _render_local_social_creative(
+        session,
+        organization,
+        renderer,
+        storage,
+        bottle_cutout_dir=bottle_cutout_dir or "",
+        product=product,
+        context=context,
+        headline=headline,
+        cta=draft.cta,
+    )
+    if selection is None:
+        draft.generation_meta = {**dict(draft.generation_meta or {}), "creative": creative_meta}
+        await session.commit()
+        raise ValidationFailedError(
+            f"No cutout image was found for SKU {product.sku!r}. Add {product.sku}.png and retry.",
+            code="product_cutout_not_found",
+        )
+
+    draft.asset_ids = selection.as_str_ids
+    draft.needs_manual_asset = selection.needs_manual_asset
+    draft.generation_meta = {
+        **dict(draft.generation_meta or {}),
+        "asset_note": selection.note,
+        "creative": creative_meta,
+    }
+    draft.compliance_status = ComplianceStatus.UNCHECKED
+    draft.compliance_report = {}
+    await session.commit()
+    await session.refresh(draft)
+    return draft
+
+
 async def create_auto_draft(
     session: AsyncSession,
     organization: Organization,
@@ -354,6 +774,9 @@ async def create_auto_draft(
     *,
     post_type: PostType | None = None,
     automation_key: str | None = None,
+    renderer: CreativeRenderer | None = None,
+    storage: MediaStorage | None = None,
+    bottle_cutout_dir: str | None = None,
 ) -> PostDraft:
     """What the daily job runs: decide, generate, persist."""
     return await create_draft(
@@ -366,6 +789,9 @@ async def create_auto_draft(
             post_type=post_type,
             automation_key=automation_key,
         ),
+        renderer=renderer,
+        storage=storage,
+        bottle_cutout_dir=bottle_cutout_dir,
     )
 
 

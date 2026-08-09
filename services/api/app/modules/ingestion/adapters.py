@@ -30,16 +30,32 @@ INVENTORY_COLUMNS: dict[str, tuple[str, ...]] = {
 }
 INVENTORY_OPTIONAL: dict[str, tuple[str, ...]] = {
     "captured_at": ("captured_at", "as_of", "date", "snapshot_date", "timestamp"),
+    "stock_code": ("stock_code", "item_number", "product_code", "upc", "barcode"),
+    "name": ("name", "description", "product_name", "item_name", "title"),
+    "category": ("category_name", "category"),
+    "category_group": ("category_group_name", "category_group"),
+    "size": ("size", "size_ml"),
+    "cost": ("unit_cost", "cost"),
+    "price": ("unit_price", "price"),
+    "supplier": ("supplier_name", "supplier", "vendor"),
 }
 
 SALES_COLUMNS: dict[str, tuple[str, ...]] = {
-    "sku": ("sku", "item_number", "item_id", "product_code", "upc", "barcode"),
+    "sku": (
+        "sku",
+        "stock_code",
+        "item_number",
+        "item_id",
+        "product_code",
+        "upc",
+        "barcode",
+    ),
     "units_sold": ("units_sold", "units", "quantity", "qty", "quantity_sold", "sold"),
 }
 SALES_OPTIONAL: dict[str, tuple[str, ...]] = {
     "period_start": ("period_start", "date", "sold_at", "sale_date", "start_date", "day"),
     "period_end": ("period_end", "end_date"),
-    "revenue": ("revenue", "total", "amount", "net_sales", "sales", "gross"),
+    "revenue": ("revenue", "total", "total_sales", "amount", "net_sales", "sales", "gross"),
 }
 
 
@@ -48,6 +64,14 @@ class InventoryRecord:
     sku: str
     stock_on_hand: int
     captured_at: datetime
+    stock_codes: tuple[str, ...] = ()
+    name: str | None = None
+    category: str | None = None
+    category_group: str | None = None
+    size: str | None = None
+    cost: Decimal | None = None
+    price: Decimal | None = None
+    supplier: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +103,7 @@ class PosAdapter(ABC):
         """Current stock levels, normalized."""
 
     @abstractmethod
-    async def fetch_sales(self, start: datetime, end: datetime) -> AdapterResult:
+    async def fetch_sales(self, start: datetime | None, end: datetime | None) -> AdapterResult:
         """Sales over a period, normalized."""
 
 
@@ -104,27 +128,51 @@ class CsvPosAdapter(PosAdapter):
                 sku = csv_utils.get(record, columns["sku"])
                 if not sku:
                     raise ValueError("sku is required")
-                stock = csv_utils.parse_int(
+                stock = csv_utils.parse_positive_components(
                     csv_utils.get(record, columns["stock_on_hand"]), field_name="stock_on_hand"
                 )
-                if stock < 0:
-                    raise ValueError(f"stock_on_hand cannot be negative: {stock}")
                 captured_raw = csv_utils.get(record, optional.get("captured_at"))
                 captured_at = (
                     csv_utils.parse_datetime(captured_raw, field_name="captured_at")
                     if captured_raw
                     else default_captured_at
                 )
+                stock_codes = _split_codes(csv_utils.get(record, optional.get("stock_code")))
+                name = csv_utils.get(record, optional.get("name")) or None
+                category = csv_utils.get(record, optional.get("category")) or None
+                category_group = csv_utils.get(record, optional.get("category_group")) or None
+                size = csv_utils.get(record, optional.get("size")) or None
+                cost = csv_utils.parse_optional_decimal(
+                    csv_utils.get(record, optional.get("cost")), field_name="cost"
+                )
+                price = csv_utils.parse_optional_decimal(
+                    csv_utils.get(record, optional.get("price")), field_name="price"
+                )
+                supplier = csv_utils.get(record, optional.get("supplier")) or None
             except ValueError as exc:
                 result.errors.append(RowError(row=row, message=str(exc)))
                 continue
 
             result.inventory.append(
-                InventoryRecord(sku=sku, stock_on_hand=stock, captured_at=captured_at)
+                InventoryRecord(
+                    sku=sku,
+                    stock_on_hand=stock,
+                    captured_at=captured_at,
+                    stock_codes=stock_codes,
+                    name=name,
+                    category=category,
+                    category_group=category_group,
+                    size=size,
+                    cost=cost,
+                    price=price,
+                    supplier=supplier,
+                )
             )
         return result
 
-    async def fetch_sales(self, start: datetime, end: datetime) -> AdapterResult:
+    async def fetch_sales(
+        self, start: datetime | None, end: datetime | None
+    ) -> AdapterResult:
         parsed = csv_utils.parse(self._raw)
         columns = csv_utils.require_columns(parsed, any_of=SALES_COLUMNS)
         optional = _resolve_optional(parsed.headers, SALES_OPTIONAL)
@@ -143,17 +191,22 @@ class CsvPosAdapter(PosAdapter):
                     raise ValueError(f"units_sold cannot be negative: {units}")
 
                 start_raw = csv_utils.get(record, optional.get("period_start"))
-                period_start = (
-                    csv_utils.parse_datetime(start_raw, field_name="period_start")
-                    if start_raw
-                    else start
-                )
-                end_raw = csv_utils.get(record, optional.get("period_end"))
-                if end_raw:
-                    period_end = csv_utils.parse_datetime(end_raw, field_name="period_end")
+                if start_raw:
+                    period_start = csv_utils.parse_datetime(start_raw, field_name="period_start")
+                    end_raw = csv_utils.get(record, optional.get("period_end"))
+                    period_end = (
+                        csv_utils.parse_datetime(end_raw, field_name="period_end")
+                        if end_raw
+                        else period_start + timedelta(days=1)
+                    )
+                elif start is not None and end is not None:
+                    period_start = start
+                    period_end = end
                 else:
-                    # A dated row with no explicit end is one day of trading.
-                    period_end = period_start + timedelta(days=1) if start_raw else end
+                    raise ValueError(
+                        "period_start is required when the file has no date column; "
+                        "select the report's covered dates before uploading"
+                    )
                 if period_end < period_start:
                     raise ValueError("period_end is before period_start")
 
@@ -176,6 +229,11 @@ class CsvPosAdapter(PosAdapter):
         return result
 
 
+def _split_codes(value: str) -> tuple[str, ...]:
+    """Keep every POS stock-code alias so historical sales can use any of them."""
+    return tuple(code for code in (part.strip() for part in value.split(",")) if code)
+
+
 class _UnimplementedPosAdapter(PosAdapter):
     """Base for the POS integrations we have not built yet.
 
@@ -188,7 +246,7 @@ class _UnimplementedPosAdapter(PosAdapter):
     async def fetch_inventory(self) -> AdapterResult:
         raise NotImplementedError(self._todo("fetch_inventory"))
 
-    async def fetch_sales(self, start: datetime, end: datetime) -> AdapterResult:
+    async def fetch_sales(self, start: datetime | None, end: datetime | None) -> AdapterResult:
         raise NotImplementedError(self._todo("fetch_sales"))
 
     def _todo(self, method: str) -> str:

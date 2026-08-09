@@ -41,7 +41,12 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True, index=True)
     display_name: Mapped[str | None] = mapped_column(String(200))
     role: Mapped[UserRole] = mapped_column(pg_enum(UserRole, "user_role"), nullable=False)
-    # Subject claim from the auth provider. Null until the person signs in for the first time.
+    # Argon2id hash of the sign-in password, parameters included. Null for a provisioned account that
+    # has not been given a password yet — such a row is reachable by an administrator but cannot log
+    # in, which is the safe default for a control room.
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    # Retained for the local `Bearer dev:<subject>` bypass and for historical rows created under the
+    # external-identity-provider flow. Not part of password authentication.
     auth_provider_id: Mapped[str | None] = mapped_column(String(255), unique=True, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 

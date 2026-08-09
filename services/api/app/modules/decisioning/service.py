@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import date, datetime, time, timedelta
+from collections.abc import Collection
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -18,9 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.calendars.models import Holiday, LocalEvent, Theme
 from app.modules.catalog.models import Product, ProductCategory
+from app.modules.decisioning.enums import CampaignGoal
 from app.modules.decisioning.models import DecisionRun, DecisionRunStatus
 from app.modules.decisioning.scoring import (
     Candidate,
+    CategoryOpportunity,
     EventContext,
     HolidayContext,
     ScoringContext,
@@ -28,7 +31,7 @@ from app.modules.decisioning.scoring import (
     ScoringWeights,
     build_rationale,
     score_products,
-    top_matching_theme,
+    select_commercial_candidate,
 )
 from app.modules.generation.models import PostDraft
 from app.modules.ingestion.metrics import empty_signals, product_signals
@@ -193,7 +196,9 @@ async def build_context(
     context = ScoringContext(
         target_date=target_date,
         focus_category=focus_category_override or (theme.focus_category if theme else None),
-        theme_label=theme.label if theme else None,
+        # A manual category is a hard filter, not a claim that it matches a differently named weekday
+        # theme. The real theme still reaches copy generation independently.
+        theme_label=theme.label if theme and focus_category_override is None else None,
         holidays=_holiday_contexts(list(deduped.values())),
         events=_event_contexts(events),
         last_featured=await _last_featured(session, organization.id, target_date),
@@ -219,6 +224,8 @@ async def score_catalog(
     *,
     weights: ScoringWeights | None = None,
     focus_category_override: ProductCategory | None = None,
+    eligible_product_ids: Collection[uuid.UUID] | None = None,
+    campaign_goal: CampaignGoal = CampaignGoal.AUTO,
 ) -> tuple[ScoringResult, ScoringContext, Theme | None]:
     """Score every active product for a target date."""
     weights = weights or await load_weights(session, organization.id)
@@ -226,12 +233,19 @@ async def score_catalog(
         session, organization, target_date, focus_category_override=focus_category_override
     )
 
+    product_conditions = [
+        Product.organization_id == organization.id,
+        Product.active.is_(True),
+    ]
+    if eligible_product_ids is not None:
+        product_conditions.append(Product.id.in_(eligible_product_ids))
+    if focus_category_override is not None:
+        product_conditions.append(Product.category == focus_category_override)
+
     products = list(
         (
             await session.execute(
-                select(Product).where(
-                    Product.organization_id == organization.id, Product.active.is_(True)
-                )
+                select(Product).where(*product_conditions)
             )
         )
         .scalars()
@@ -239,12 +253,15 @@ async def score_catalog(
     )
 
     signals = await product_signals(
-        session, organization.id, product_ids=[product.id for product in products]
+        session,
+        organization.id,
+        product_ids=[product.id for product in products],
+        as_of=datetime.combine(target_date, time.max, tzinfo=UTC),
     )
     for product in products:
         signals.setdefault(product.id, empty_signals(product.id))
 
-    result = score_products(products, signals, context, weights)
+    result = score_products(products, signals, context, weights, campaign_goal)
     return result, context, theme
 
 
@@ -254,19 +271,59 @@ async def run_decision(
     target_date: date,
     *,
     weights: ScoringWeights | None = None,
+    eligible_product_ids: Collection[uuid.UUID] | None = None,
+    focus_category_override: ProductCategory | None = None,
+    campaign_goal: CampaignGoal = CampaignGoal.AUTO,
 ) -> tuple[DecisionRun, Candidate | None]:
     """Score the catalogue, pick a bottle, and record why — persisted whether or not it succeeded."""
     weights = weights or await load_weights(session, organization.id)
     result, context, _theme = await score_catalog(
-        session, organization, target_date, weights=weights
+        session,
+        organization,
+        target_date,
+        weights=weights,
+        focus_category_override=focus_category_override,
+        eligible_product_ids=eligible_product_ids,
+        campaign_goal=campaign_goal,
     )
 
-    chosen = top_matching_theme(result, context.focus_category)
+    chosen, category_opportunities = select_commercial_candidate(
+        result, requested_category=focus_category_override
+    )
+    selected_category = chosen.category if chosen is not None else focus_category_override
+    selected_category_opportunity = next(
+        (
+            opportunity
+            for opportunity in category_opportunities
+            if opportunity.category is selected_category
+        ),
+        None,
+    )
+    effective_weights = weights.for_goal(campaign_goal)
 
     payload: dict[str, Any] = {
-        "weights": weights.as_dict(),
+        "weights": effective_weights.as_dict(),
+        "campaign_goal": campaign_goal.value,
         "theme": context.theme_label,
-        "focus_category": context.focus_category.value if context.focus_category else None,
+        "requested_category": (
+            focus_category_override.value if focus_category_override is not None else None
+        ),
+        "selected_category": selected_category.value if selected_category is not None else None,
+        "focus_category": selected_category.value if selected_category is not None else None,
+        "category_selection_mode": "manual" if focus_category_override is not None else "auto",
+        "category_opportunities": [
+            opportunity.as_dict() for opportunity in category_opportunities
+        ],
+        "decision_confidence": (
+            selected_category_opportunity.confidence
+            if selected_category_opportunity is not None
+            else "low"
+        ),
+        "decision_confidence_score": (
+            round(selected_category_opportunity.confidence_score, 3)
+            if selected_category_opportunity is not None
+            else 0.0
+        ),
         "holidays": [holiday.name for holiday in context.holidays],
         "events": [event.title for event in context.events],
         "candidates": [candidate.as_dict() for candidate in result.candidates[:STORED_CANDIDATES]],
@@ -284,7 +341,16 @@ async def run_decision(
         run_date=target_date,
         candidates=payload,
         selected_product_id=chosen.product_id if chosen else None,
-        rationale=build_rationale(chosen, context) if chosen else _no_candidate_rationale(result),
+        rationale=(
+            _decision_rationale(
+                chosen,
+                context,
+                selected_category_opportunity,
+                manually_selected=focus_category_override is not None,
+            )
+            if chosen
+            else _no_candidate_rationale(result)
+        ),
         status=DecisionRunStatus.SUCCESS if chosen else DecisionRunStatus.NO_CANDIDATES,
     )
     session.add(run)
@@ -300,6 +366,24 @@ async def run_decision(
         },
     )
     return run, chosen
+
+
+def _decision_rationale(
+    candidate: Candidate,
+    context: ScoringContext,
+    category: CategoryOpportunity | None,
+    *,
+    manually_selected: bool,
+) -> str:
+    product_reason = build_rationale(candidate, context)
+    if category is None:
+        return product_reason
+    mode = "was selected by the user" if manually_selected else "ranked highest commercially"
+    drivers = ", ".join(category.reasons)
+    return (
+        f"{candidate.category.value.title()} {mode} based on {drivers}. "
+        f"{product_reason} Recommendation confidence: {category.confidence}."
+    )
 
 
 def _no_candidate_rationale(result: ScoringResult) -> str:

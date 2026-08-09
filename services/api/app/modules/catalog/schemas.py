@@ -75,6 +75,17 @@ class ProductSignalsRead(BaseModel):
     velocity_per_day: Decimal
     mover_class: MoverClass
     days_of_cover: Decimal | None
+    units_sold_7d: int
+    units_sold_14d: int
+    units_sold_30d: int
+    units_sold_90d: int
+    trend: Decimal
+    last_positive_sale_at: datetime | None
+    last_sale_precision_days: int | None
+    days_since_last_sale: int | None
+    history_days: int
+    confidence: str
+    confidence_score: float
 
 
 class ProductListItem(ProductRead):

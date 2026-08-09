@@ -10,3 +10,7 @@ package-lock.json
 services/api/openapi.json
 packages/api-client/src/generated
 .venv
+
+# Local test/run artifacts.
+services/api/test-tmp
+services/api/var

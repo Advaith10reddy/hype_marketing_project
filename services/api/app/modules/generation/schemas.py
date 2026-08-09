@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.modules.catalog.models import ProductCategory
+from app.modules.decisioning.enums import CampaignGoal
 from app.modules.generation.enums import EngagementType, PostType
 from app.modules.generation.models import (
     CampaignOrigin,
@@ -58,6 +60,8 @@ class GenerateDraftRequest(BaseModel):
     campaign_id: UUID | None = None
     operator_brief: str | None = Field(default=None, max_length=4000)
     target_platforms: list[str] | None = None
+    focus_category: ProductCategory | None = None
+    campaign_goal: CampaignGoal = CampaignGoal.AUTO
 
 
 class CampaignRead(BaseModel):

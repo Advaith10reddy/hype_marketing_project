@@ -42,22 +42,17 @@ variable "cdn_domain" {
   default     = ""
 }
 
-variable "auth_jwks_url" {
-  type        = string
-  description = "Auth provider JWKS endpoint. Public information, not a secret."
-  default     = ""
-}
+# Authentication is database-backed: the API signs its own access tokens with a Secret Manager value
+# (see secrets.tf). There is no external identity provider to configure here.
+variable "auth_access_token_ttl_seconds" {
+  type        = number
+  description = "Lifetime of an access token issued by /auth/login."
+  default     = 86400
 
-variable "auth_issuer" {
-  type        = string
-  description = "Expected iss claim."
-  default     = ""
-}
-
-variable "auth_audience" {
-  type        = string
-  description = "Expected aud claim."
-  default     = "pourcast-api"
+  validation {
+    condition     = var.auth_access_token_ttl_seconds >= 60 && var.auth_access_token_ttl_seconds <= 2592000
+    error_message = "auth_access_token_ttl_seconds must be between 60 and 2592000 (30 days)."
+  }
 }
 
 variable "events_provider" {

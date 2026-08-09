@@ -27,7 +27,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
+from app.core.config import AIProvider, Settings
 from app.core.errors import ExternalServiceError
 from app.modules.generation.enums import EngagementType
 from app.modules.integrations.audit import record_call
@@ -194,6 +194,7 @@ class VertexGeminiLLMClient(LLMClient):
         location: str,
         model: str,
         temperature: float,
+        service_account_json: str | None = None,
         session: AsyncSession | None = None,
         organization_id: uuid.UUID | None = None,
         client: httpx.AsyncClient | None = None,
@@ -202,6 +203,7 @@ class VertexGeminiLLMClient(LLMClient):
         self._location = location
         self.model = model
         self._temperature = temperature
+        self._service_account_json = service_account_json
         self._session = session
         self._organization_id = organization_id
         self._client = client
@@ -230,11 +232,21 @@ class VertexGeminiLLMClient(LLMClient):
         import google.auth
         from google.auth.transport.requests import Request
 
+        service_account_json = self._service_account_json
+
         def _refresh() -> str:
-            credentials, _ = google.auth.default(
-                scopes=["https://www.googleapis.com/auth/cloud-platform"]
-            )
-            credentials.refresh(Request())  # type: ignore[no-untyped-call]
+            if service_account_json:
+                from google.oauth2 import service_account
+
+                credentials = service_account.Credentials.from_service_account_info(  # type: ignore[no-untyped-call]
+                    json.loads(service_account_json),
+                    scopes=["https://www.googleapis.com/auth/cloud-platform"],
+                )
+            else:
+                credentials, _ = google.auth.default(
+                    scopes=["https://www.googleapis.com/auth/cloud-platform"]
+                )
+            credentials.refresh(Request())
             return str(credentials.token)
 
         return await anyio.to_thread.run_sync(_refresh)
@@ -330,6 +342,251 @@ class VertexGeminiLLMClient(LLMClient):
     async def suggest_reply(self, system_prompt: str, user_content: str) -> ReplyResult:
         content, usage, _ = await self._complete(
             system_prompt, user_content, purpose="suggest_reply", temperature=0.3
+        )
+        return ReplyResult(suggestion=_parse_reply(content), usage=usage)
+
+
+class GeminiAPILLMClient(LLMClient):
+    """Direct Gemini generateContent client authenticated with a Google AI Studio API key."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        base_url: str,
+        model: str,
+        temperature: float,
+        session: AsyncSession | None = None,
+        organization_id: uuid.UUID | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self.model = model
+        self._temperature = temperature
+        self._session = session
+        self._organization_id = organization_id
+        self._client = client
+
+    @property
+    def _endpoint(self) -> str:
+        return f"{self._base_url}/models/{self.model}:generateContent"
+
+    def build_payload(
+        self, system_prompt: str, user_content: str, *, temperature: float | None = None
+    ) -> dict[str, Any]:
+        return {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_content}]}],
+            "generationConfig": {
+                "temperature": self._temperature if temperature is None else temperature,
+                "responseMimeType": "application/json",
+            },
+        }
+
+    @asynccontextmanager
+    async def _audit(self, purpose: str) -> AsyncIterator[Any]:
+        if self._session is None or self._organization_id is None:
+            yield None
+            return
+        async with record_call(
+            self._session,
+            organization_id=self._organization_id,
+            service=ExternalService.LLM,
+            endpoint=f"gemini/{self.model}/{purpose}",
+            request_summary={"model": self.model},
+        ) as call:
+            yield call
+
+    async def _complete(
+        self,
+        system_prompt: str,
+        user_content: str,
+        *,
+        purpose: str,
+        temperature: float | None = None,
+    ) -> tuple[str, LLMUsage, dict[str, Any]]:
+        payload = self.build_payload(system_prompt, user_content, temperature=temperature)
+        try:
+            async with self._audit(purpose) as call:
+                headers = {"x-goog-api-key": self._api_key}
+                if self._client is not None:
+                    response = await self._client.post(
+                        self._endpoint, json=payload, headers=headers
+                    )
+                else:
+                    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+                        response = await client.post(
+                            self._endpoint, json=payload, headers=headers
+                        )
+                if call is not None:
+                    call.response_status = response.status_code
+                if response.status_code >= 400:
+                    raise LLMError(
+                        "Gemini rejected the language model request",
+                        detail={"status": response.status_code},
+                    )
+        except LLMError:
+            raise
+        except httpx.HTTPError as exc:
+            raise LLMError("Could not reach Gemini") from exc
+
+        try:
+            body = response.json()
+            parts = body["candidates"][0]["content"]["parts"]
+            content = next(str(part["text"]) for part in parts if "text" in part)
+        except (ValueError, KeyError, IndexError, StopIteration, TypeError) as exc:
+            raise LLMError("The Gemini response was missing its content") from exc
+        usage_block = body.get("usageMetadata") or {}
+        usage = LLMUsage(
+            model=self.model,
+            prompt_version=PROMPT_VERSION,
+            input_tokens=usage_block.get("promptTokenCount"),
+            output_tokens=usage_block.get("candidatesTokenCount"),
+        )
+        return content, usage, body
+
+    async def generate_post(self, system_prompt: str, user_content: str) -> LLMResult:
+        content, usage, body = await self._complete(
+            system_prompt, user_content, purpose="generate_post"
+        )
+        return LLMResult(
+            post=_parse_post(content),
+            usage=usage,
+            raw={"finish_reason": _vertex_finish_reason(body)},
+        )
+
+    async def classify_comments(
+        self, system_prompt: str, user_content: str, expected: int
+    ) -> ClassificationResult:
+        content, usage, _ = await self._complete(
+            system_prompt, user_content, purpose="classify_comments", temperature=0
+        )
+        return ClassificationResult(comments=_parse_classifications(content, expected), usage=usage)
+
+    async def suggest_reply(self, system_prompt: str, user_content: str) -> ReplyResult:
+        content, usage, _ = await self._complete(
+            system_prompt, user_content, purpose="suggest_reply", temperature=0.3
+        )
+        return ReplyResult(suggestion=_parse_reply(content), usage=usage)
+
+
+class OpenAIResponsesLLMClient(LLMClient):
+    """Local evaluation client using OpenAI's Responses API JSON mode.
+
+    Provider-specific transport stays here; the generation, compliance, and approval layers continue
+    to depend only on :class:`LLMClient`.
+    """
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        base_url: str,
+        model: str,
+        session: AsyncSession | None = None,
+        organization_id: uuid.UUID | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self.model = model
+        self._session = session
+        self._organization_id = organization_id
+        self._client = client
+
+    @property
+    def _endpoint(self) -> str:
+        return f"{self._base_url}/responses"
+
+    def build_payload(self, system_prompt: str, user_content: str) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "input": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            "text": {"format": {"type": "json_object"}},
+        }
+
+    @asynccontextmanager
+    async def _audit(self, purpose: str) -> AsyncIterator[Any]:
+        if self._session is None or self._organization_id is None:
+            yield None
+            return
+        async with record_call(
+            self._session,
+            organization_id=self._organization_id,
+            service=ExternalService.LLM,
+            endpoint=f"openai/{self.model}/{purpose}",
+            request_summary={"model": self.model},
+        ) as call:
+            yield call
+
+    async def _complete(
+        self, system_prompt: str, user_content: str, *, purpose: str
+    ) -> tuple[str, LLMUsage, dict[str, Any]]:
+        payload = self.build_payload(system_prompt, user_content)
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        try:
+            async with self._audit(purpose) as call:
+                if self._client is not None:
+                    response = await self._client.post(
+                        self._endpoint, json=payload, headers=headers
+                    )
+                else:
+                    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+                        response = await client.post(self._endpoint, json=payload, headers=headers)
+                if call is not None:
+                    call.response_status = response.status_code
+                if response.status_code >= 400:
+                    raise LLMError(
+                        "OpenAI rejected the language model request",
+                        detail={"status": response.status_code},
+                    )
+        except LLMError:
+            raise
+        except httpx.HTTPError as exc:
+            raise LLMError("Could not reach OpenAI") from exc
+
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise LLMError("OpenAI returned an invalid response") from exc
+        if not isinstance(body, dict):
+            raise LLMError("OpenAI returned an invalid response")
+
+        content = _openai_output_text(body)
+        usage_block = body.get("usage") or {}
+        usage = LLMUsage(
+            model=self.model,
+            prompt_version=PROMPT_VERSION,
+            input_tokens=usage_block.get("input_tokens"),
+            output_tokens=usage_block.get("output_tokens"),
+        )
+        return content, usage, body
+
+    async def generate_post(self, system_prompt: str, user_content: str) -> LLMResult:
+        content, usage, body = await self._complete(
+            system_prompt, user_content, purpose="generate_post"
+        )
+        return LLMResult(
+            post=_parse_post(content),
+            usage=usage,
+            raw={"status": body.get("status"), "response_id": body.get("id")},
+        )
+
+    async def classify_comments(
+        self, system_prompt: str, user_content: str, expected: int
+    ) -> ClassificationResult:
+        content, usage, _ = await self._complete(
+            system_prompt, user_content, purpose="classify_comments"
+        )
+        return ClassificationResult(comments=_parse_classifications(content, expected), usage=usage)
+
+    async def suggest_reply(self, system_prompt: str, user_content: str) -> ReplyResult:
+        content, usage, _ = await self._complete(
+            system_prompt, user_content, purpose="suggest_reply"
         )
         return ReplyResult(suggestion=_parse_reply(content), usage=usage)
 
@@ -454,6 +711,27 @@ def _parse_classifications(payload: str, expected: int) -> list[ClassifiedCommen
         ) from exc
 
 
+def _openai_output_text(body: dict[str, Any]) -> str:
+    """Extract the assistant's JSON text from a Responses API result."""
+    output = body.get("output")
+    if not isinstance(output, list):
+        raise LLMError("The OpenAI response was missing its output")
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        blocks = item.get("content")
+        if not isinstance(blocks, list):
+            continue
+        for block in blocks:
+            if (
+                isinstance(block, dict)
+                and block.get("type") == "output_text"
+                and isinstance(block.get("text"), str)
+            ):
+                return str(block["text"])
+    raise LLMError("The OpenAI response was missing its text content")
+
+
 def _parse_reply(payload: str) -> SuggestedReply:
     """Parse a reply suggestion.
 
@@ -510,6 +788,30 @@ def get_llm_client(
     With no GCP project configured we fall back to the fake rather than failing: the daily job should
     still produce a draft skeleton a human can work with, and local development needs no credentials.
     """
+    if settings.ai_provider in {AIProvider.OPENAI, AIProvider.CUSTOM}:
+        custom = settings.ai_provider is AIProvider.CUSTOM
+        api_key = settings.custom_ai_api_key if custom else settings.openai_api_key
+        if api_key is None:
+            # Settings normally catches this; retain a defensive check for constructed test doubles.
+            raise LLMError("Set OPENAI_API_KEY when AI_PROVIDER=openai")
+        return OpenAIResponsesLLMClient(
+            api_key=api_key.get_secret_value(),
+            base_url=settings.custom_ai_base_url if custom else settings.openai_base_url,
+            model=settings.custom_ai_text_model if custom else settings.openai_text_model,
+            session=session,
+            organization_id=organization_id,
+        )
+    if settings.ai_provider is AIProvider.GEMINI:
+        if settings.gemini_api_key is None:
+            raise LLMError("Set GEMINI_API_KEY when AI_PROVIDER=gemini")
+        return GeminiAPILLMClient(
+            api_key=settings.gemini_api_key.get_secret_value(),
+            base_url=settings.gemini_base_url,
+            model=settings.gemini_text_model,
+            temperature=settings.llm_temperature,
+            session=session,
+            organization_id=organization_id,
+        )
     if not settings.gcp_project:
         logger.warning("vertex_not_configured_using_fake")
         return FakeLLMClient()
@@ -518,6 +820,11 @@ def get_llm_client(
         location=settings.vertex_ai_location,
         model=settings.vertex_ai_gemini_model,
         temperature=settings.llm_temperature,
+        service_account_json=(
+            settings.vertex_service_account_json.get_secret_value()
+            if settings.vertex_service_account_json
+            else None
+        ),
         session=session,
         organization_id=organization_id,
     )

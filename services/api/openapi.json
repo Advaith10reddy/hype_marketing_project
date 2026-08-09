@@ -1,6 +1,378 @@
 {
   "components": {
     "schemas": {
+      "AIConfigurationRead": {
+        "properties": {
+          "custom_api_key_configured": {
+            "title": "Custom Api Key Configured",
+            "type": "boolean"
+          },
+          "custom_base_url": {
+            "title": "Custom Base Url",
+            "type": "string"
+          },
+          "custom_image_model": {
+            "title": "Custom Image Model",
+            "type": "string"
+          },
+          "custom_text_model": {
+            "title": "Custom Text Model",
+            "type": "string"
+          },
+          "environment_provider": {
+            "title": "Environment Provider",
+            "type": "string"
+          },
+          "gemini_api_key_configured": {
+            "title": "Gemini Api Key Configured",
+            "type": "boolean"
+          },
+          "gemini_base_url": {
+            "title": "Gemini Base Url",
+            "type": "string"
+          },
+          "gemini_image_model": {
+            "title": "Gemini Image Model",
+            "type": "string"
+          },
+          "gemini_text_model": {
+            "title": "Gemini Text Model",
+            "type": "string"
+          },
+          "local_bottle_cutout_dir": {
+            "title": "Local Bottle Cutout Dir",
+            "type": "string"
+          },
+          "openai_api_key_configured": {
+            "title": "Openai Api Key Configured",
+            "type": "boolean"
+          },
+          "openai_base_url": {
+            "title": "Openai Base Url",
+            "type": "string"
+          },
+          "openai_image_model": {
+            "title": "Openai Image Model",
+            "type": "string"
+          },
+          "openai_image_quality": {
+            "title": "Openai Image Quality",
+            "type": "string"
+          },
+          "openai_text_model": {
+            "title": "Openai Text Model",
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ConfiguredAIProvider"
+          },
+          "vertex_auth_mode": {
+            "title": "Vertex Auth Mode",
+            "type": "string"
+          },
+          "vertex_image_model": {
+            "title": "Vertex Image Model",
+            "type": "string"
+          },
+          "vertex_location": {
+            "title": "Vertex Location",
+            "type": "string"
+          },
+          "vertex_project": {
+            "title": "Vertex Project",
+            "type": "string"
+          },
+          "vertex_text_model": {
+            "title": "Vertex Text Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "environment_provider",
+          "openai_api_key_configured",
+          "openai_base_url",
+          "openai_text_model",
+          "openai_image_model",
+          "openai_image_quality",
+          "gemini_api_key_configured",
+          "gemini_base_url",
+          "gemini_text_model",
+          "gemini_image_model",
+          "vertex_project",
+          "vertex_location",
+          "vertex_text_model",
+          "vertex_image_model",
+          "vertex_auth_mode",
+          "custom_api_key_configured",
+          "custom_base_url",
+          "custom_text_model",
+          "custom_image_model",
+          "local_bottle_cutout_dir"
+        ],
+        "title": "AIConfigurationRead",
+        "type": "object"
+      },
+      "AIConfigurationUpdate": {
+        "properties": {
+          "clear_custom_api_key": {
+            "default": false,
+            "title": "Clear Custom Api Key",
+            "type": "boolean"
+          },
+          "clear_gemini_api_key": {
+            "default": false,
+            "title": "Clear Gemini Api Key",
+            "type": "boolean"
+          },
+          "clear_openai_api_key": {
+            "default": false,
+            "title": "Clear Openai Api Key",
+            "type": "boolean"
+          },
+          "clear_vertex_service_account": {
+            "default": false,
+            "title": "Clear Vertex Service Account",
+            "type": "boolean"
+          },
+          "custom_api_key": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Api Key"
+          },
+          "custom_base_url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Base Url"
+          },
+          "custom_image_model": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Image Model"
+          },
+          "custom_text_model": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Text Model"
+          },
+          "gemini_api_key": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gemini Api Key"
+          },
+          "gemini_base_url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gemini Base Url"
+          },
+          "gemini_image_model": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gemini Image Model"
+          },
+          "gemini_text_model": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gemini Text Model"
+          },
+          "local_bottle_cutout_dir": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Bottle Cutout Dir"
+          },
+          "openai_api_key": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openai Api Key"
+          },
+          "openai_base_url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openai Base Url"
+          },
+          "openai_image_model": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openai Image Model"
+          },
+          "openai_image_quality": {
+            "anyOf": [
+              {
+                "maxLength": 30,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openai Image Quality"
+          },
+          "openai_text_model": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openai Text Model"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ConfiguredAIProvider"
+          },
+          "vertex_image_model": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vertex Image Model"
+          },
+          "vertex_location": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vertex Location"
+          },
+          "vertex_project": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vertex Project"
+          },
+          "vertex_service_account_json": {
+            "anyOf": [
+              {
+                "maxLength": 32768,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vertex Service Account Json"
+          },
+          "vertex_text_model": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vertex Text Model"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "AIConfigurationUpdate",
+        "type": "object"
+      },
       "AdjustmentEntry": {
         "properties": {
           "dimension": {
@@ -594,6 +966,55 @@
         "title": "AuditEntryRead",
         "type": "object"
       },
+      "AuthenticatedUser": {
+        "description": "The signed-in user, as the frontend stores it alongside the token.",
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "organization_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organization Id"
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "display_name",
+          "role",
+          "organization_id"
+        ],
+        "title": "AuthenticatedUser",
+        "type": "object"
+      },
       "Body_import_products_products_import_csv_post": {
         "properties": {
           "file": {
@@ -687,6 +1108,30 @@
             "contentMediaType": "application/octet-stream",
             "title": "File",
             "type": "string"
+          },
+          "period_end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period End"
+          },
+          "period_start": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Start"
           }
         },
         "required": [
@@ -694,6 +1139,20 @@
         ],
         "title": "Body_upload_sales_ingestion_sales_post",
         "type": "object"
+      },
+      "CampaignGoal": {
+        "description": "The commercial outcome the decision engine should prioritise.",
+        "enum": [
+          "auto",
+          "maximize_profit",
+          "move_overstock",
+          "revive_slow_sellers",
+          "promote_fast_sellers",
+          "holiday_campaign",
+          "new_arrival"
+        ],
+        "title": "CampaignGoal",
+        "type": "string"
       },
       "CampaignOrigin": {
         "enum": [
@@ -944,6 +1403,19 @@
             "title": "Components",
             "type": "object"
           },
+          "confidence": {
+            "title": "Confidence",
+            "type": "string"
+          },
+          "confidence_score": {
+            "title": "Confidence Score",
+            "type": "number"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "title": "Metrics",
+            "type": "object"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -976,7 +1448,10 @@
           "category",
           "score",
           "components",
-          "reasons"
+          "reasons",
+          "confidence",
+          "confidence_score",
+          "metrics"
         ],
         "title": "CandidateRead",
         "type": "object"
@@ -1244,6 +1719,17 @@
           "failed"
         ],
         "title": "ComplianceStatus",
+        "type": "string"
+      },
+      "ConfiguredAIProvider": {
+        "enum": [
+          "environment",
+          "openai",
+          "gemini",
+          "vertex",
+          "custom"
+        ],
+        "title": "ConfiguredAIProvider",
         "type": "string"
       },
       "CorrelationEntry": {
@@ -1868,6 +2354,10 @@
         "additionalProperties": false,
         "description": "On-demand generation. Overriding `product_id` skips the decision engine entirely.",
         "properties": {
+          "campaign_goal": {
+            "$ref": "#/components/schemas/CampaignGoal",
+            "default": "auto"
+          },
           "campaign_id": {
             "anyOf": [
               {
@@ -1884,6 +2374,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/EngagementType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "focus_category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProductCategory"
               },
               {
                 "type": "null"
@@ -2077,6 +2577,36 @@
           "years"
         ],
         "title": "HolidaySeedResult",
+        "type": "object"
+      },
+      "IngestionDeleteResult": {
+        "description": "What was removed when an operator deletes an import.",
+        "properties": {
+          "deleted_run_id": {
+            "format": "uuid",
+            "title": "Deleted Run Id",
+            "type": "string"
+          },
+          "products_retained": {
+            "default": true,
+            "title": "Products Retained",
+            "type": "boolean"
+          },
+          "removed_inventory_snapshots": {
+            "title": "Removed Inventory Snapshots",
+            "type": "integer"
+          },
+          "removed_sales_records": {
+            "title": "Removed Sales Records",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deleted_run_id",
+          "removed_inventory_snapshots",
+          "removed_sales_records"
+        ],
+        "title": "IngestionDeleteResult",
         "type": "object"
       },
       "IngestionKind": {
@@ -2465,6 +2995,66 @@
           "url"
         ],
         "title": "LocalEventRead",
+        "type": "object"
+      },
+      "LoginRequest": {
+        "properties": {
+          "email": {
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "LoginRequest",
+        "type": "object"
+      },
+      "LoginResponse": {
+        "properties": {
+          "access_token": {
+            "title": "Access Token",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "token_type": {
+            "default": "bearer",
+            "title": "Token Type",
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/AuthenticatedUser"
+          }
+        },
+        "required": [
+          "access_token",
+          "expires_in",
+          "user"
+        ],
+        "title": "LoginResponse",
+        "type": "object"
+      },
+      "LogoutResponse": {
+        "description": "Access tokens are stateless, so logout is the client discarding the token.\n\nThe endpoint exists so the frontend has one place to call and so adding server-side revocation\nlater is not a breaking change.",
+        "properties": {
+          "status": {
+            "default": "signed_out",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "LogoutResponse",
         "type": "object"
       },
       "MeResponse": {
@@ -4145,6 +4735,14 @@
       "ProductSignalsRead": {
         "description": "How the bottle is actually behaving \u2014 the Phase 2 scoring inputs, surfaced now so the\nproducts table is useful to a human.",
         "properties": {
+          "confidence": {
+            "title": "Confidence",
+            "type": "string"
+          },
+          "confidence_score": {
+            "title": "Confidence Score",
+            "type": "number"
+          },
           "days_of_cover": {
             "anyOf": [
               {
@@ -4156,6 +4754,44 @@
               }
             ],
             "title": "Days Of Cover"
+          },
+          "days_since_last_sale": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Days Since Last Sale"
+          },
+          "history_days": {
+            "title": "History Days",
+            "type": "integer"
+          },
+          "last_positive_sale_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Positive Sale At"
+          },
+          "last_sale_precision_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sale Precision Days"
           },
           "mover_class": {
             "$ref": "#/components/schemas/MoverClass"
@@ -4191,8 +4827,29 @@
             ],
             "title": "Stock On Hand"
           },
+          "trend": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Trend",
+            "type": "string"
+          },
           "units_sold": {
             "title": "Units Sold",
+            "type": "integer"
+          },
+          "units_sold_14d": {
+            "title": "Units Sold 14D",
+            "type": "integer"
+          },
+          "units_sold_30d": {
+            "title": "Units Sold 30D",
+            "type": "integer"
+          },
+          "units_sold_7d": {
+            "title": "Units Sold 7D",
+            "type": "integer"
+          },
+          "units_sold_90d": {
+            "title": "Units Sold 90D",
             "type": "integer"
           },
           "velocity_per_day": {
@@ -4214,7 +4871,18 @@
           "window_days",
           "velocity_per_day",
           "mover_class",
-          "days_of_cover"
+          "days_of_cover",
+          "units_sold_7d",
+          "units_sold_14d",
+          "units_sold_30d",
+          "units_sold_90d",
+          "trend",
+          "last_positive_sale_at",
+          "last_sale_precision_days",
+          "days_since_last_sale",
+          "history_days",
+          "confidence",
+          "confidence_score"
         ],
         "title": "ProductSignalsRead",
         "type": "object"
@@ -5202,11 +5870,23 @@
       },
       "ScorePreviewResponse": {
         "properties": {
+          "campaign_goal": {
+            "title": "Campaign Goal",
+            "type": "string"
+          },
           "candidates": {
             "items": {
               "$ref": "#/components/schemas/CandidateRead"
             },
             "title": "Candidates",
+            "type": "array"
+          },
+          "category_opportunities": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Category Opportunities",
             "type": "array"
           },
           "excluded": {
@@ -5255,6 +5935,8 @@
           "theme",
           "focus_category",
           "weights",
+          "campaign_goal",
+          "category_opportunities",
           "candidates",
           "excluded"
         ],
@@ -5742,6 +6424,76 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/ai-configuration": {
+      "get": {
+        "operationId": "read_configuration_ai_configuration_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIConfigurationRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Configuration",
+        "tags": [
+          "ai-configuration"
+        ]
+      },
+      "put": {
+        "operationId": "update_configuration_ai_configuration_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIConfigurationUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIConfigurationRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Configuration",
+        "tags": [
+          "ai-configuration"
+        ]
+      }
+    },
     "/analytics/engagement": {
       "get": {
         "operationId": "get_engagement_analytics_engagement_get",
@@ -6650,6 +7402,73 @@
         ]
       }
     },
+    "/auth/login": {
+      "post": {
+        "description": "Credentials are checked against the `users` table. A wrong password, an unknown address, and an account with no password set are indistinguishable in both the response and the time taken.",
+        "operationId": "login_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Invalid credentials, or the account is deactivated"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Exchange an email and password for an access token",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "description": "Access tokens are stateless, so this endpoint does not revoke anything \u2014 the client discards its token. It exists so the frontend has a single place to call, and so introducing server-side revocation later needs no frontend change. It deliberately does not require a valid token: signing out with an already-expired one must still succeed.",
+        "operationId": "logout_auth_logout_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "End the session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/campaigns": {
       "get": {
         "operationId": "list_campaigns_campaigns_get",
@@ -7163,6 +7982,31 @@
           },
           {
             "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ProductCategory"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "campaign_goal",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CampaignGoal",
+              "default": "auto"
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -7665,6 +8509,55 @@
           }
         ],
         "summary": "Import history and row errors",
+        "tags": [
+          "ingestion"
+        ]
+      }
+    },
+    "/ingestion/runs/{run_id}": {
+      "delete": {
+        "description": "Removes the import history record and inventory or sales rows introduced by that import. Products are retained. Deleting a sales import does not restore an earlier value that this import replaced.",
+        "operationId": "delete_run_ingestion_runs__run_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionDeleteResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete an import and its imported data",
         "tags": [
           "ingestion"
         ]
@@ -8454,6 +9347,55 @@
         "summary": "Run the compliance checker",
         "tags": [
           "approvals"
+        ]
+      }
+    },
+    "/post-drafts/{draft_id}/generate-artwork": {
+      "post": {
+        "description": "Runs only the media step. This is used after the selected SKU's missing cutout is supplied; it does not reselect the product or spend another text-model request.",
+        "operationId": "generate_artwork_post_drafts__draft_id__generate_artwork_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draft Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostDraftRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Generate or retry artwork for an existing draft",
+        "tags": [
+          "generation"
         ]
       }
     },

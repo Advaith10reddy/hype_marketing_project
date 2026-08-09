@@ -20,6 +20,7 @@ from app.core.db import get_session
 from app.core.deps import EditorOrgId, OrgId
 from app.core.errors import NotFoundError
 from app.core.schemas import Page
+from app.modules.integrations.configuration import effective_ai_settings
 from app.modules.integrations.llm import get_llm_client
 from app.modules.optimization import service
 from app.modules.optimization.models import ReplyStatus, RollupDimension
@@ -187,11 +188,12 @@ async def suggest_reply(
     regenerate: Annotated[bool, Query(description="Draft a fresh suggestion")] = False,
 ) -> ReplyRead:
     organization = await _organization(session, organization_id)
+    runtime_settings = await effective_ai_settings(session, organization.id, settings)
     reply = await service.suggest_reply(
         session,
         organization,
         comment_id,
-        get_llm_client(settings, session=session, organization_id=organization.id),
+        get_llm_client(runtime_settings, session=session, organization_id=organization.id),
         actor_user_id=principal.user_id,
         regenerate=regenerate,
     )

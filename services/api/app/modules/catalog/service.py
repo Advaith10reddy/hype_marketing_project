@@ -257,6 +257,17 @@ def _to_signal_schema(signals: ProductSignals) -> ProductSignalsRead:
         velocity_per_day=signals.velocity_per_day,
         mover_class=signals.mover_class,
         days_of_cover=signals.days_of_cover,
+        units_sold_7d=signals.units_sold_7d,
+        units_sold_14d=signals.units_sold_14d,
+        units_sold_30d=signals.units_sold_30d,
+        units_sold_90d=signals.units_sold_90d,
+        trend=signals.trend,
+        last_positive_sale_at=signals.last_positive_sale_at,
+        last_sale_precision_days=signals.last_sale_precision_days,
+        days_since_last_sale=signals.days_since_last_sale,
+        history_days=signals.history_days,
+        confidence=signals.confidence,
+        confidence_score=signals.confidence_score,
     )
 
 

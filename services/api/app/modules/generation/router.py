@@ -11,8 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.db import get_session
 from app.core.deps import EditorOrgId, OrgId
-from app.core.errors import NotFoundError
+from app.core.errors import NotFoundError, ValidationFailedError
 from app.core.schemas import Page
+from app.modules.assets.storage import MediaStorage, get_storage
 from app.modules.generation import service
 from app.modules.generation.models import DraftOrigin, DraftStatus
 from app.modules.generation.schemas import (
@@ -20,13 +21,16 @@ from app.modules.generation.schemas import (
     PostDraftRead,
 )
 from app.modules.generation.service import DraftRequest
+from app.modules.integrations.configuration import effective_ai_settings
 from app.modules.integrations.llm import get_llm_client
+from app.modules.integrations.renderer import NullCreativeRenderer, get_creative_renderer
 from app.modules.organizations.models import Organization
 
 router = APIRouter(prefix="/post-drafts", tags=["generation"])
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
+Storage = Annotated[MediaStorage, Depends(get_storage)]
 
 
 async def _organization(session: AsyncSession, organization_id: UUID) -> Organization:
@@ -81,9 +85,15 @@ async def generate_draft(
     organization_id: EditorOrgId,
     session: Session,
     settings: SettingsDep,
+    storage: Storage,
 ) -> PostDraftRead:
     organization = await _organization(session, organization_id)
-    llm = get_llm_client(settings, session=session, organization_id=organization.id)
+    runtime_settings = await effective_ai_settings(session, organization.id, settings)
+    llm = get_llm_client(runtime_settings, session=session, organization_id=organization.id)
+    candidate_renderer = get_creative_renderer(
+        runtime_settings, session=session, organization_id=organization.id
+    )
+    renderer = None if isinstance(candidate_renderer, NullCreativeRenderer) else candidate_renderer
 
     draft = await service.create_draft(
         session,
@@ -100,9 +110,52 @@ async def generate_draft(
             campaign_id=payload.campaign_id,
             operator_brief=payload.operator_brief,
             target_platforms=payload.target_platforms,
+            focus_category=payload.focus_category,
+            campaign_goal=payload.campaign_goal,
         ),
+        renderer=renderer,
+        storage=storage if renderer is not None else None,
+        bottle_cutout_dir=runtime_settings.local_bottle_cutout_dir,
     )
     return PostDraftRead.model_validate(draft)
+
+
+@router.post(
+    "/{draft_id}/generate-artwork",
+    response_model=PostDraftRead,
+    summary="Generate or retry artwork for an existing draft",
+    description=(
+        "Runs only the media step. This is used after the selected SKU's missing cutout is supplied; "
+        "it does not reselect the product or spend another text-model request."
+    ),
+)
+async def generate_artwork(
+    draft_id: UUID,
+    organization_id: EditorOrgId,
+    session: Session,
+    settings: SettingsDep,
+    storage: Storage,
+) -> PostDraftRead:
+    organization = await _organization(session, organization_id)
+    runtime_settings = await effective_ai_settings(session, organization.id, settings)
+    renderer = get_creative_renderer(
+        runtime_settings, session=session, organization_id=organization.id
+    )
+    if isinstance(renderer, NullCreativeRenderer):
+        raise ValidationFailedError(
+            "The selected AI provider does not have a configured image renderer.",
+            code="artwork_provider_not_available",
+        )
+    draft = await service.get_draft(session, organization_id, draft_id)
+    updated = await service.generate_artwork_for_draft(
+        session,
+        organization,
+        draft,
+        renderer,
+        storage,
+        bottle_cutout_dir=runtime_settings.local_bottle_cutout_dir,
+    )
+    return PostDraftRead.model_validate(updated)
 
 
 @router.get("/{draft_id}", response_model=PostDraftRead)

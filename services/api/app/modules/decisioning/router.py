@@ -12,12 +12,15 @@ from app.core.db import get_session
 from app.core.deps import OrgId
 from app.core.errors import NotFoundError
 from app.core.schemas import Page
+from app.modules.catalog.models import ProductCategory
+from app.modules.decisioning.enums import CampaignGoal
 from app.modules.decisioning.models import DecisionRun
 from app.modules.decisioning.schemas import (
     CandidateRead,
     DecisionRunRead,
     ScorePreviewResponse,
 )
+from app.modules.decisioning.scoring import rank_category_opportunities
 from app.modules.decisioning.service import load_weights, score_catalog
 from app.modules.organizations.models import Organization
 
@@ -92,6 +95,8 @@ async def preview_score(
     organization_id: OrgId,
     session: Session,
     target_date: date | None = None,
+    category: ProductCategory | None = None,
+    campaign_goal: CampaignGoal = CampaignGoal.AUTO,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> ScorePreviewResponse:
     organization = (
@@ -104,13 +109,25 @@ async def preview_score(
 
     day = target_date or datetime.now(tz=UTC).date()
     weights = await load_weights(session, organization_id)
-    result, context, _ = await score_catalog(session, organization, day, weights=weights)
+    result, context, _ = await score_catalog(
+        session,
+        organization,
+        day,
+        weights=weights,
+        focus_category_override=category,
+        campaign_goal=campaign_goal,
+    )
+    effective_weights = weights.for_goal(campaign_goal)
 
     return ScorePreviewResponse(
         target_date=day,
         theme=context.theme_label,
         focus_category=context.focus_category.value if context.focus_category else None,
-        weights=weights.as_dict(),
+        weights=effective_weights.as_dict(),
+        campaign_goal=campaign_goal.value,
+        category_opportunities=[
+            opportunity.as_dict() for opportunity in rank_category_opportunities(result)
+        ],
         candidates=[
             CandidateRead(
                 product_id=candidate.product_id,
@@ -120,6 +137,9 @@ async def preview_score(
                 score=round(candidate.score, 4),
                 components={key: round(value, 4) for key, value in candidate.components.items()},
                 reasons=list(candidate.reasons),
+                confidence=candidate.confidence,
+                confidence_score=candidate.confidence_score,
+                metrics=candidate.metrics,
             )
             for candidate in result.candidates[:limit]
         ],

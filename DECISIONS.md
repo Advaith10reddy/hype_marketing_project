@@ -10,12 +10,28 @@ Format: `YYYY-MM-DD — [Phase N] Decision — rationale.`
   specifies `docs/`; the folder was delivered at `pourcast-docs/liquorly-docs/` and is left in place so the
   client's original source-of-truth path is preserved and not duplicated. Every reference to `docs/` in the
   documentation means that folder.
-- **2026-08-05 — [Phase 0] Auth provider: Clerk.** `01-ARCHITECTURE.md` allows Clerk / Auth0 / NextAuth.
-  Clerk was chosen because it publishes a standard JWKS endpoint (so the FastAPI backend verifies tokens
-  with no vendor SDK on the server), supports custom session claims for our four roles, and is billable to
-  the client's own account — which keeps the handover rule in `05-OWNERSHIP-AND-HANDOVER.md` intact. The
-  backend depends only on `AUTH_JWKS_URL` / `AUTH_ISSUER` / `AUTH_AUDIENCE`, so swapping to Auth0 later is
-  a config change, not a code change.
+- **2026-08-05 — [Phase 0] Auth provider: Clerk.** _Superseded 2026-08-10 — see below._
+  `01-ARCHITECTURE.md` allows Clerk / Auth0 / NextAuth. Clerk was chosen because it publishes a standard
+  JWKS endpoint (so the FastAPI backend verifies tokens with no vendor SDK on the server), supports custom
+  session claims for our four roles, and is billable to the client's own account.
+- **2026-08-10 — [Phase 0] Clerk removed; authentication is database-backed.** `01-ARCHITECTURE.md` lists
+  three hosted providers, so this is a deviation and is recorded here. Email/password is checked against the
+  `users` table (`POST /auth/login`), and the API signs its own short-lived access token
+  (HS256, `AUTH_TOKEN_SECRET` from Secret Manager) instead of verifying a third party's JWKS. Rationale:
+  it removes an account the client would otherwise have to own, pay for, and be handed over
+  (`05-OWNERSHIP-AND-HANDOVER.md`), and it removes a runtime dependency on a third party being reachable
+  before anyone can sign in.
+
+  What did **not** change is the property that matters: the token names a user, and role plus organization
+  are still re-read from the database on every request, so a role change or deactivation takes effect on the
+  next call rather than at the next token expiry. Passwords are Argon2id (`argon2-cffi`) in
+  `users.password_hash`; accounts are still provisioned by an administrator, never self-registered.
+
+  The trade accepted: no MFA, no password-reset email flow, no social login — none of which existed in the
+  Clerk configuration either. Sessions are stateless, so the revocation lever is rotating
+  `AUTH_TOKEN_SECRET`, which signs everyone out at once. If per-user revocation is ever needed, the hook is
+  a `token_version` column mixed into the claims (noted in `core/tokens.py`).
+
 - **2026-08-05 — [Phase 0] Backend language confirmed: Python 3.12 + FastAPI.** No deviation from the
   documented default. Dependency manager is **uv** (allowed alternative to poetry) for fast, lockfile-based
   reproducible installs in CI and Docker.
@@ -30,8 +46,10 @@ Format: `YYYY-MM-DD — [Phase N] Decision — rationale.`
   Phase 4 stores plaintext and the column is ciphertext at rest. KEK rotation is supported by the versioned
   `v1.` prefix on every ciphertext.
 - **2026-08-05 — [Phase 0] Local auth bypass (`AUTH_DEV_BYPASS`) is honoured only when `ENV=local`.**
-  It lets `docker compose up` and the test suite exercise the full principal-resolution path without a live
-  Clerk tenant. The setting is hard-blocked at startup for any other environment.
+  It lets `docker compose up` and the test suite exercise the full principal-resolution path with a plain
+  `curl` and no password. Retained after the move to database auth for exactly that reason. The setting is
+  hard-blocked at startup for any other environment, and the dashboards no longer use it at all — they sign
+  in with a password like a real user.
 - **2026-08-05 — [Phase 0] Tests run against SQLite (aiosqlite) with `create_all`,** while migrations and all
   real environments run Postgres 16. Column types were chosen to be dialect-portable (`sa.Uuid`,
   `JSON`-with-`JSONB`-variant) so the suite needs no Docker daemon. Ingestion/publishing integration tests

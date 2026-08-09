@@ -14,6 +14,10 @@ os.environ.setdefault("ENV", "local")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("AUTH_DEV_BYPASS", "true")
 os.environ.setdefault("CORS_ORIGINS", "http://localhost:3000")
+# Tests must not call a paid provider or inherit generation cadence from a developer's local .env.
+os.environ["AI_PROVIDER"] = "auto"
+os.environ["DAILY_DRAFT_COUNT"] = "2"
+os.environ["WEEKLY_VIDEO_COUNT"] = "1"
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -26,11 +30,13 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings, get_settings
 from app.core.db import get_session
+from app.core.passwords import hash_password
 from app.main import create_app
 from app.models import Base, Organization, OrganizationStatus, User, UserRole
 
 DEMO_SUBJECT = "demo-admin"
 DEMO_EMAIL = "admin@example.com"
+DEMO_PASSWORD = "correct-horse-battery-staple"
 
 
 @pytest.fixture
@@ -75,6 +81,7 @@ async def admin_user(session: AsyncSession, organization: Organization) -> User:
         display_name="Demo Admin",
         role=UserRole.DEV_ADMIN,
         auth_provider_id=DEMO_SUBJECT,
+        password_hash=hash_password(DEMO_PASSWORD),
     )
     session.add(user)
     await session.commit()

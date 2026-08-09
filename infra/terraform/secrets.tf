@@ -8,7 +8,8 @@
 
 locals {
   active_secrets = {
-    "encryption-key" = "KEK for platform token envelope encryption (base64, 32 bytes)"
+    "encryption-key"    = "KEK for platform token envelope encryption (base64, 32 bytes)"
+    "auth-token-secret" = "HMAC signing secret for the access tokens issued by /auth/login"
   }
 
   placeholder_secrets = {
@@ -42,4 +43,16 @@ resource "random_bytes" "encryption_key" {
 resource "google_secret_manager_secret_version" "encryption_key" {
   secret      = google_secret_manager_secret.app["encryption-key"].id
   secret_data = random_bytes.encryption_key.base64
+}
+
+# Generated here for the same reason as the KEK: the service needs a version on first deploy, and it
+# must stay stable until deliberately rotated. Rotating it signs out every user at once — which is
+# also the emergency "revoke all sessions" lever, since access tokens are stateless.
+resource "random_bytes" "auth_token_secret" {
+  length = 32
+}
+
+resource "google_secret_manager_secret_version" "auth_token_secret" {
+  secret      = google_secret_manager_secret.app["auth-token-secret"].id
+  secret_data = random_bytes.auth_token_secret.base64
 }

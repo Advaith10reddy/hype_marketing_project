@@ -13,6 +13,7 @@ from app.modules.users.models import UserRole
 #: Roles allowed to change catalog, ingestion, calendar, and asset data. `client_admin` is included
 #: because after handover the client operates all of this themselves.
 EDITOR_ROLES = (UserRole.DEV_ADMIN, UserRole.DEV_REVIEWER, UserRole.CLIENT_ADMIN)
+ADMIN_ROLES = (UserRole.DEV_ADMIN, UserRole.CLIENT_ADMIN)
 
 
 async def current_org_id(principal: CurrentPrincipal) -> UUID:
@@ -28,5 +29,13 @@ async def editor_org_id(
     return resolve_organization_id(principal)
 
 
+async def admin_org_id(
+    principal: Annotated[Principal, Depends(require_roles(*ADMIN_ROLES))],
+) -> UUID:
+    """Organization scope for credential and provider configuration changes."""
+    return resolve_organization_id(principal)
+
+
 OrgId = Annotated[UUID, Depends(current_org_id)]
 EditorOrgId = Annotated[UUID, Depends(editor_org_id)]
+AdminOrgId = Annotated[UUID, Depends(admin_org_id)]

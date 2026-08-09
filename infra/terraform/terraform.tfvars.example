@@ -5,14 +5,14 @@ project_id = "client-pourcast-staging"
 region     = "us-central1"
 env        = "staging"
 
-# Auth provider (Clerk). Public values, not secrets.
-auth_jwks_url = "https://your-tenant.clerk.accounts.dev/.well-known/jwks.json"
-auth_issuer   = "https://your-tenant.clerk.accounts.dev"
-auth_audience = "pourcast-api"
+# Authentication is database-backed. The token signing secret is generated into Secret Manager by
+# Terraform, so there is nothing to fill in here beyond the token lifetime.
+auth_access_token_ttl_seconds = 86400
 
-# The two Vercel deployments that may call the API from a browser.
+# Every Vercel deployment that may call the API from a browser. An origin missing here fails CORS
+# preflight, and the dashboard reports a network error rather than a sign-in failure.
 cors_origins = [
-  "https://pourcast-internal.vercel.app",
+  "https://hype-marketing-project-internal-das.vercel.app",
   "https://pourcast-client.vercel.app",
 ]
 

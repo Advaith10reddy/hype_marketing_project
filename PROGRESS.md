@@ -7,7 +7,8 @@ acceptance criteria.
 
 Status: **CODE COMPLETE — awaiting cloud provisioning**
 Notes: Monorepo, FastAPI backend (health / `/me` / OIDC worker), core tables + Alembic migration + seed,
-envelope-encryption primitive, two Next.js apps on Clerk, shared `ui` + `api-client` packages, Terraform for
+envelope-encryption primitive, two Next.js apps with database-backed sign-in, shared `ui` + `api-client`
+packages, Terraform for
 the full GCP stack (Cloud Run, Cloud SQL Postgres 16, GCS + Cloud CDN, Cloud Tasks x3, Cloud Scheduler,
 Secret Manager, Artifact Registry, service accounts), GitHub Actions CI + Cloud Run deploy.
 
@@ -23,7 +24,8 @@ Acceptance criteria — code items verified locally, cloud items pending a GCP p
 - [x] Unauthenticated `/me` is rejected; authenticated `/me` returns the principal with role + org —
       _no token → 401 `unauthorized`; unknown subject → 403 `user_not_provisioned`; both seeded accounts
       return their own role and organization_
-- [ ] Both frontends deploy to Vercel, log a user in, and render the `/me` result — _needs client Vercel org + Clerk tenant_
+- [ ] Both frontends deploy to Vercel, log a user in, and render the `/me` result — _needs client Vercel org;
+      no identity provider needed since auth moved into the database (2026-08-10, see DECISIONS.md)_
 - [ ] Backend deploys to Cloud Run (staging) and is reachable by the frontends — _needs client GCP project_
 - [ ] Cloud Scheduler → `/workers/demo` succeeds and is visible in logs — _needs `terraform apply`_
 - [x] No secret is committed; all secrets resolve from Secret Manager / env

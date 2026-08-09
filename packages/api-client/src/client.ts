@@ -1,18 +1,22 @@
 /**
  * The only place in the frontend that talks HTTP to the backend (CONVENTIONS.md § Frontend).
  *
- * It never holds a secret: the caller supplies a `getToken` that returns the auth provider's session
- * JWT. Tokens and platform credentials stay server-side, always.
+ * It never holds a secret: the caller supplies a `getToken` that returns the access token minted by
+ * `POST /auth/login`. Platform credentials and provider API keys stay server-side, always.
  */
 
 import type {
+  AIConfiguration,
+  AIConfigurationUpdate,
   AnalyticsOverview,
   ApiErrorBody,
   Approval,
   Asset,
   AssetUpdate,
   AuditEntry,
+  LoginResponse,
   Campaign,
+  CampaignGoal,
   CampaignPromptResponse,
   CommentRead,
   CommentReply,
@@ -31,6 +35,7 @@ import type {
   HealthResponse,
   Holiday,
   IngestionRun,
+  IngestionDeleteResult,
   IngestionRunResult,
   LocalEvent,
   MeResponse,
@@ -40,6 +45,7 @@ import type {
   PostDraft,
   PostType,
   ProductImportResult,
+  ProductCategory,
   PublishJob,
   ProductListItem,
   ProductNeedingAsset,
@@ -82,6 +88,14 @@ export type TokenProvider = () => Promise<string | null | undefined> | string | 
 export interface ApiClientOptions {
   baseUrl: string;
   getToken?: TokenProvider;
+  /**
+   * Called once for every 401 the backend returns, before the `ApiError` is thrown.
+   *
+   * Centralised here on purpose: an expired token would otherwise have to be handled at every one of
+   * the ~60 call sites below, and the one that got forgotten is the one that strands a user on a
+   * broken page. Callers still receive the error — this is a side channel, not a substitute.
+   */
+  onUnauthorized?: () => void;
   /** Injectable for tests and for React Server Components that pass a patched fetch. */
   fetchImpl?: typeof fetch;
 }
@@ -89,6 +103,12 @@ export interface ApiClientOptions {
 export interface RequestOptions extends Omit<RequestInit, "body"> {
   body?: unknown;
   signal?: AbortSignal;
+  /**
+   * Skip the Authorization header and the 401 hook. Only for the endpoints that establish a session:
+   * signing in while holding a stale token must not send it, and a failed sign-in must not be
+   * mistaken for an expired session and trigger a redirect loop.
+   */
+  anonymous?: boolean;
 }
 
 export interface ProductQuery {
@@ -128,16 +148,17 @@ export function createApiClient(options: ApiClientOptions) {
   const doFetch = options.fetchImpl ?? fetch;
 
   async function request<T>(path: string, init: RequestOptions = {}): Promise<T> {
-    const token = await options.getToken?.();
-    const headers = new Headers(init.headers);
+    const { anonymous, ...requestInit } = init;
+    const token = anonymous ? undefined : await options.getToken?.();
+    const headers = new Headers(requestInit.headers);
     headers.set("Accept", "application/json");
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    if (init.body !== undefined) headers.set("Content-Type", "application/json");
+    if (requestInit.body !== undefined) headers.set("Content-Type", "application/json");
 
     const response = await doFetch(`${baseUrl}${path}`, {
-      ...init,
+      ...requestInit,
       headers,
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      body: requestInit.body === undefined ? undefined : JSON.stringify(requestInit.body),
     });
 
     const requestId = response.headers.get("X-Request-ID") ?? undefined;
@@ -149,6 +170,7 @@ export function createApiClient(options: ApiClientOptions) {
       } catch {
         // Non-JSON failure (a proxy, a cold start) — the status is all we have.
       }
+      if (response.status === 401 && !anonymous) options.onUnauthorized?.();
       throw new ApiError(response.status, body, requestId);
     }
 
@@ -172,6 +194,7 @@ export function createApiClient(options: ApiClientOptions) {
       } catch {
         // Non-JSON failure — the status is all we have.
       }
+      if (response.status === 401) options.onUnauthorized?.();
       throw new ApiError(response.status, body, requestId);
     }
     return (await response.json()) as T;
@@ -181,10 +204,35 @@ export function createApiClient(options: ApiClientOptions) {
     request,
     upload,
 
+    // --- Authentication ---
+    /**
+     * Exchange an email and password for an access token.
+     *
+     * Unauthenticated by definition, so it deliberately does not run `getToken` — signing in while
+     * holding a stale token must not send that token along.
+     */
+    login: (email: string, password: string) =>
+      request<LoginResponse>("/auth/login", {
+        method: "POST",
+        body: { email, password },
+        anonymous: true,
+      }),
+    /**
+     * Access tokens are stateless: the real sign-out is the caller discarding its token. This tells
+     * the backend anyway, so that adding server-side revocation later needs no frontend change.
+     */
+    logout: () => request<{ status: string }>("/auth/logout", { method: "POST", anonymous: true }),
+
     /** The authenticated principal: role and organization, resolved server-side from the database. */
     getMe: (signal?: AbortSignal) => request<MeResponse>("/me", { signal }),
     getHealth: (signal?: AbortSignal) => request<HealthResponse>("/healthz", { signal }),
     getReadiness: (signal?: AbortSignal) => request<ReadyResponse>("/readyz", { signal }),
+
+    // --- AI provider configuration ---
+    getAIConfiguration: (signal?: AbortSignal) =>
+      request<AIConfiguration>("/ai-configuration", { signal }),
+    updateAIConfiguration: (body: AIConfigurationUpdate) =>
+      request<AIConfiguration>("/ai-configuration", { method: "PUT", body }),
 
     // --- Catalog ---
     listProducts: (query: ProductQuery = {}, signal?: AbortSignal) =>
@@ -198,14 +246,20 @@ export function createApiClient(options: ApiClientOptions) {
     // --- Ingestion ---
     listIngestionRuns: (limit = 25, signal?: AbortSignal) =>
       request<Page<IngestionRun>>(`/ingestion/runs${queryString({ limit })}`, { signal }),
+    deleteIngestionRun: (runId: string) =>
+      request<IngestionDeleteResult>(`/ingestion/runs/${runId}`, { method: "DELETE" }),
     uploadInventoryCsv: (file: File) => {
       const form = new FormData();
       form.append("file", file);
       return upload<IngestionRunResult>("/ingestion/inventory", form);
     },
-    uploadSalesCsv: (file: File) => {
+    uploadSalesCsv: (file: File, period?: { start: string; end: string }) => {
       const form = new FormData();
       form.append("file", file);
+      if (period) {
+        form.append("period_start", period.start);
+        form.append("period_end", period.end);
+      }
       return upload<IngestionRunResult>("/ingestion/sales", form);
     },
 
@@ -227,8 +281,16 @@ export function createApiClient(options: ApiClientOptions) {
     ) => request<Page<PostDraft>>(`/post-drafts${queryString({ ...query })}`, { signal }),
     getDraft: (draftId: string, signal?: AbortSignal) =>
       request<PostDraft>(`/post-drafts/${draftId}`, { signal }),
-    generateDraft: (body: { target_date: string; product_id?: string; operator_brief?: string }) =>
-      request<PostDraft>("/post-drafts/generate", { method: "POST", body }),
+    generateDraft: (body: {
+      target_date: string;
+      product_id?: string;
+      post_type?: PostType;
+      operator_brief?: string;
+      focus_category?: ProductCategory;
+      campaign_goal?: CampaignGoal;
+    }) => request<PostDraft>("/post-drafts/generate", { method: "POST", body }),
+    generateDraftArtwork: (draftId: string) =>
+      request<PostDraft>(`/post-drafts/${draftId}/generate-artwork`, { method: "POST" }),
     checkCompliance: (draftId: string) =>
       request<{ compliance_status: string; report: unknown }>(
         `/post-drafts/${draftId}/check-compliance`,

@@ -118,10 +118,6 @@ class GcsMediaStorage(MediaStorage):
 def build_storage(settings: Settings) -> MediaStorage:
     if settings.media_bucket and not settings.is_local:
         return GcsMediaStorage(settings.media_bucket, settings.media_base_url)
-    if settings.media_bucket and settings.media_base_url:
-        # Local dev pointed at a real bucket — useful for verifying platform reachability early.
-        return GcsMediaStorage(settings.media_bucket, settings.media_base_url)
-
     root = Path(settings.media_local_dir).resolve()
     base_url = settings.media_base_url or "http://localhost:8080/media"
     logger.warning("using_local_media_storage", extra={"path": str(root)})

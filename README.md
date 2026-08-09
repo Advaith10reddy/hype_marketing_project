@@ -39,18 +39,46 @@ docker compose up --build                            # api on :8080, postgres on
 
 # Migrate + seed a demo org and admin (in another shell)
 docker compose exec api alembic upgrade head
-docker compose exec api python -m app.seeds.seed
+docker compose exec -e SEED_ADMIN_PASSWORD='choose-a-local-password' \
+  -e SEED_CLIENT_PASSWORD='choose-another-one' api python -m app.seeds.seed
 
 curl localhost:8080/healthz
 curl localhost:8080/readyz
-curl -H "Authorization: Bearer dev:demo-admin" localhost:8080/me
+curl -X POST localhost:8080/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"choose-a-local-password"}'
+curl -H "Authorization: Bearer <access_token from above>" localhost:8080/me
 ```
 
-The seed creates two accounts, because the two dashboards admit different roles: `demo-admin`
-(`dev_admin`, operator console) and `demo-client` (`client_admin`, client dashboard).
+The seed creates two accounts, because the two dashboards admit different roles: `admin@example.com`
+(`dev_admin`, operator console) and `owner@example.com` (`client_admin`, client dashboard).
 
-`dev:<auth_provider_id>` tokens are accepted **only** when `ENV=local` and `AUTH_DEV_BYPASS=true`; the app
-refuses to start with that flag set in any other environment.
+## Authentication
+
+Email and password, checked against the `users` table. `POST /auth/login` returns an access token the
+backend signed itself; the dashboards send it as `Authorization: Bearer <token>` and `GET /me` resolves
+it back to a user. There is no third-party identity provider.
+
+Passwords are Argon2id hashes in `users.password_hash`. **Never** set one in source or on a command
+line — the seed reads `SEED_ADMIN_PASSWORD` / `SEED_CLIENT_PASSWORD` from the environment, and for an
+existing account (including every row created before this change) use:
+
+```bash
+cd services/api
+uv run python -m app.seeds.set_password --email admin@example.com          # prompts
+NEW_PASSWORD='...' uv run python -m app.seeds.set_password --email admin@example.com --from-env
+```
+
+An account with no password hash exists and is administrable but cannot sign in. That is deliberate:
+accounts are provisioned by an administrator, never self-registered, and a seeded default password
+would be a backdoor in a repository that gets handed to a client.
+
+Tokens are signed with `AUTH_TOKEN_SECRET` and live for `AUTH_ACCESS_TOKEN_TTL_SECONDS` (default 24h).
+The app refuses to start outside `ENV=local` with the public development secret. Because sessions are
+stateless, rotating that secret is the "sign everybody out" lever.
+
+`dev:<auth_provider_id>` tokens are still accepted for local `curl` work, **only** when `ENV=local` and
+`AUTH_DEV_BYPASS=true`; the app refuses to start with that flag set in any other environment. The
+dashboards do not use it — they sign in with a password like a real user.
 
 Backend without Docker — install PostgreSQL 16+ natively, then create the role and database the
 `.env.example` expects (run as the `postgres` superuser):
@@ -74,11 +102,41 @@ Frontends:
 
 ```bash
 pnpm install
-cp apps/internal-dashboard/.env.example apps/internal-dashboard/.env.local   # add Clerk keys
+cp apps/internal-dashboard/.env.example apps/internal-dashboard/.env.local   # API base URL only
 cp apps/client-dashboard/.env.example apps/client-dashboard/.env.local
 pnpm dev:internal      # :3000
 pnpm dev:client        # :3001
 ```
+
+### AI provider configuration
+
+After running the latest migration, organization administrators can open **AI configuration** in
+the internal dashboard and select OpenAI, the Gemini API, Google Vertex AI, an OpenAI-compatible
+provider, or the server's environment configuration. API keys and optional Vertex service-account
+JSON are encrypted at rest and never returned to the browser. Leaving a secret field blank keeps
+the existing value.
+
+The selected provider is used for both post copy and artwork. OpenAI, Gemini, and Vertex all run the
+same bottle-aware creative-direction, reference-image, exact-product-compositing, short-copy, and
+format-layout pipeline. The custom option expects an endpoint that implements the OpenAI Responses
+and Images API request shapes.
+
+Environment variables remain available as a deployment fallback. For example, to select OpenAI
+without using the dashboard (never commit the key):
+
+```dotenv
+ENV=local
+AI_PROVIDER=openai
+OPENAI_API_KEY=your-key-here
+LOCAL_BOTTLE_CUTOUT_DIR=C:\Users\Admin\Desktop\proj\images\final_images\cutout_images
+```
+
+Import inventory first, then sales, and seed the holiday calendar from the internal dashboard. In the
+approval queue, **Run the engine** selects a product from those signals, resolves its bottle by SKU or
+Stock Code, writes the copy, and creates the selected social format. The generated image is
+saved as `unverified`; inspect it and click **Clear artwork for use** before the normal compliance and
+approval steps. Provider calls may incur charges. `AI_PROVIDER=auto` restores the existing
+Vertex/fake-provider environment behaviour.
 
 ## Deploying
 

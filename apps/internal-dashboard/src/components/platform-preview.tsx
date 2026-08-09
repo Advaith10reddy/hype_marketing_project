@@ -14,13 +14,7 @@ import { cn } from "@pourcast/ui";
 const IG_VISIBLE_CHARS = 125;
 const TIKTOK_VISIBLE_CHARS = 90;
 
-export function PlatformPreview({
-  draft,
-  imageUrl,
-}: {
-  draft: PostDraft;
-  imageUrl?: string | null;
-}) {
+export function PlatformPreview({ draft, imageUrls }: { draft: PostDraft; imageUrls?: string[] }) {
   const platforms = (draft.target_platforms as string[]) ?? [];
 
   return (
@@ -28,7 +22,8 @@ export function PlatformPreview({
       {platforms.includes("instagram") ? (
         <Preview
           platform="Instagram"
-          imageUrl={imageUrl}
+          imageUrls={imageUrls}
+          postType={String(draft.post_type)}
           caption={draft.caption}
           visibleChars={IG_VISIBLE_CHARS}
           firstComment={draft.first_comment}
@@ -38,7 +33,8 @@ export function PlatformPreview({
       {platforms.includes("facebook") ? (
         <Preview
           platform="Facebook"
-          imageUrl={imageUrl}
+          imageUrls={imageUrls}
+          postType={String(draft.post_type)}
           caption={draft.caption}
           visibleChars={280}
           firstComment={draft.first_comment}
@@ -47,7 +43,8 @@ export function PlatformPreview({
       {platforms.includes("tiktok") ? (
         <Preview
           platform="TikTok"
-          imageUrl={imageUrl}
+          imageUrls={imageUrls}
+          postType={String(draft.post_type)}
           caption={draft.caption}
           visibleChars={TIKTOK_VISIBLE_CHARS}
           firstComment={draft.first_comment}
@@ -63,14 +60,16 @@ export function PlatformPreview({
 
 function Preview({
   platform,
-  imageUrl,
+  imageUrls,
+  postType,
   caption,
   visibleChars,
   firstComment,
   note,
 }: {
   platform: string;
-  imageUrl?: string | null;
+  imageUrls?: string[];
+  postType: string;
   caption: string;
   visibleChars: number;
   firstComment?: string | null;
@@ -87,19 +86,37 @@ function Preview({
       </div>
       <div
         className={cn(
-          "bg-slate-100 dark:bg-slate-800",
-          platform === "TikTok" ? "aspect-[9/16]" : "aspect-square",
+          "flex snap-x snap-mandatory overflow-x-auto bg-slate-100 dark:bg-slate-800",
+          platform === "TikTok" || postType === "story" ? "aspect-[9/16]" : "aspect-[4/5]",
         )}
       >
-        {imageUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element -- media lives on the CDN
-          <img src={imageUrl} alt="" className="h-full w-full object-cover" />
+        {imageUrls && imageUrls.length > 0 ? (
+          imageUrls.map((imageUrl, index) => (
+            <div key={imageUrl} className="relative h-full min-w-full snap-center">
+              {/* eslint-disable-next-line @next/next/no-img-element -- media lives on the CDN */}
+              <img
+                src={imageUrl}
+                alt={`Creative frame ${index + 1}`}
+                className="h-full w-full object-cover"
+              />
+              {imageUrls.length > 1 ? (
+                <span className="absolute right-2 top-2 rounded-full bg-black/65 px-2 py-1 text-[10px] font-medium text-white">
+                  {index + 1}/{imageUrls.length}
+                </span>
+              ) : null}
+            </div>
+          ))
         ) : (
           <div className="flex h-full items-center justify-center px-4 text-center text-xs text-slate-500">
-            No cleared image attached
+            No image attached
           </div>
         )}
       </div>
+      {imageUrls && imageUrls.length > 1 ? (
+        <p className="border-b border-slate-100 px-3 py-1.5 text-[10px] text-slate-500 dark:border-slate-800">
+          Swipe horizontally to review all {imageUrls.length} carousel frames.
+        </p>
+      ) : null}
       <div className="space-y-2 px-3 py-3 text-sm">
         <p className="whitespace-pre-wrap text-slate-900 dark:text-slate-100">
           {visible}

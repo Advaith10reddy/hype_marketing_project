@@ -6,12 +6,14 @@ be surfaced rather than swallowed.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import IngestionStatus, InventorySnapshot, Organization, SalesRecord
+from app.models import IngestionStatus, InventorySnapshot, Organization, Product, SalesRecord
 from app.modules.ingestion.adapters import LightspeedAdapter, SquareAdapter
-from app.modules.ingestion.service import ingest_inventory, ingest_sales
+from app.modules.ingestion.service import delete_run, ingest_inventory, ingest_sales
 from tests.factories import add_sales, csv_bytes, make_product
 
 INVENTORY_CSV = csv_bytes(
@@ -94,21 +96,21 @@ async def test_bad_rows_are_reported_and_the_good_ones_still_import(
             "SKU-1,10",
             "SKU-1,not-a-number",
             ",5",
-            "SKU-UNKNOWN,3",
+            "SKU-NEW,3",
         ),
     )
 
     assert run.status is IngestionStatus.PARTIAL
-    assert run.rows_processed == 1
-    assert run.rows_failed == 3
+    assert run.rows_processed == 2
+    assert run.rows_failed == 2
 
     messages = " ".join(error["message"] for error in run.error_detail["errors"])
     assert "not a whole number" in messages
     assert "sku is required" in messages
-    assert "SKU-UNKNOWN" in messages
+    assert "sku is required" in messages
 
 
-async def test_a_file_where_every_row_fails_is_marked_failed(
+async def test_inventory_bootstraps_a_catalogue_when_none_exists(
     session: AsyncSession, organization: Organization
 ) -> None:
     run = await ingest_inventory(
@@ -117,8 +119,10 @@ async def test_a_file_where_every_row_fails_is_marked_failed(
         raw=csv_bytes("sku,stock_on_hand", "NOPE,1"),
     )
 
-    assert run.status is IngestionStatus.FAILED
-    assert run.rows_processed == 0
+    assert run.status is IngestionStatus.SUCCESS
+    assert run.rows_processed == 1
+    product = (await session.execute(select(Product).where(Product.sku == "NOPE"))).scalar_one()
+    assert product.name == "NOPE"
 
 
 async def test_column_aliases_are_accepted(
@@ -136,6 +140,31 @@ async def test_column_aliases_are_accepted(
     assert run.status is IngestionStatus.SUCCESS
     snapshot = (await session.execute(select(InventorySnapshot))).scalar_one()
     assert snapshot.stock_on_hand == 12
+
+
+async def test_pos_inventory_creates_products_and_ignores_negative_quantity_components(
+    session: AsyncSession, organization: Organization
+) -> None:
+    run = await ingest_inventory(
+        session,
+        organization_id=organization.id,
+        raw=csv_bytes(
+            "SKU,Stock Code,Name,Category Name,Category Group Name,Qty On Hand,Unit Cost,Unit Price,Size",
+            'SKU-100,"SC-100, OLD-100",Reserve Cabernet,CABERNET SAUVIGNON,WINE,"14.00, -5.00",12.50,24.99,750ML',
+        ),
+    )
+
+    assert run.status is IngestionStatus.SUCCESS
+    product = (await session.execute(select(Product).where(Product.sku == "SKU-100"))).scalar_one()
+    assert product.name == "Reserve Cabernet"
+    assert product.category.value == "wine"
+    assert product.subcategory == "CABERNET SAUVIGNON"
+    assert product.size_ml == 750
+    assert product.attributes["stock_codes"] == ["SC-100", "OLD-100"]
+
+    snapshot = (await session.execute(select(InventorySnapshot))).scalar_one()
+    assert snapshot.product_id == product.id
+    assert snapshot.stock_on_hand == 14
 
 
 async def test_sales_upload_creates_records(
@@ -157,6 +186,65 @@ async def test_sales_upload_creates_records(
     records = (await session.execute(select(SalesRecord))).scalars().all()
     assert len(records) == 2
     assert sum(record.units_sold for record in records) == 6
+
+
+async def test_pos_sales_match_inventory_stock_codes_and_use_selected_period(
+    session: AsyncSession, organization: Organization
+) -> None:
+    await ingest_inventory(
+        session,
+        organization_id=organization.id,
+        raw=csv_bytes(
+            "SKU,Stock Code,Name,Category Name,Qty On Hand",
+            "SKU-100,SC-100,Reserve Cabernet,CABERNET SAUVIGNON,14",
+        ),
+    )
+
+    run = await ingest_sales(
+        session,
+        organization_id=organization.id,
+        raw=csv_bytes("Stock Code,# Sold,Total Sales", "SC-100,3,$74.97"),
+        default_start=datetime(2026, 1, 1, tzinfo=UTC),
+        default_end=datetime(2026, 8, 6, tzinfo=UTC),
+    )
+
+    assert run.status is IngestionStatus.SUCCESS
+    record = (await session.execute(select(SalesRecord))).scalar_one()
+    assert record.units_sold == 3
+    assert float(record.revenue or 0) == 74.97
+    # SQLite drops timezone data in tests; PostgreSQL preserves it. The calendar boundaries are the
+    # invariant the import must retain across both drivers.
+    assert record.period_start.date().isoformat() == "2026-01-01"
+    assert record.period_end.date().isoformat() == "2026-08-06"
+
+
+async def test_period_total_sales_can_be_retried_after_missing_dates(
+    session: AsyncSession, organization: Organization
+) -> None:
+    """A date-less failed attempt must not block the corrected upload of the same bytes."""
+    await ingest_inventory(
+        session,
+        organization_id=organization.id,
+        raw=csv_bytes(
+            "SKU,Stock Code,Name,Category Name,Qty On Hand", "SKU-100,10181,Wine,WINE,14"
+        ),
+    )
+    raw = csv_bytes("Stock Code,# Sold,Total Sales", "10181,3,$74.97")
+
+    first = await ingest_sales(session, organization_id=organization.id, raw=raw)
+    second = await ingest_sales(
+        session,
+        organization_id=organization.id,
+        raw=raw,
+        default_start=datetime(2026, 1, 1, tzinfo=UTC),
+        default_end=datetime(2026, 8, 6, tzinfo=UTC),
+    )
+
+    assert first.status is IngestionStatus.FAILED
+    assert second.status is IngestionStatus.SUCCESS
+    assert second.id != first.id
+    assert second.idempotency_key != first.idempotency_key
+    assert (await session.execute(select(SalesRecord))).scalar_one().units_sold == 3
 
 
 async def test_overlapping_sales_exports_update_rather_than_duplicate(
@@ -264,6 +352,33 @@ async def test_run_history_is_listed_newest_first(
     runs, total = await service_list_runs(session, organization)
     assert total == 2
     assert {run.kind.value for run in runs} == {"inventory", "sales"}
+
+
+async def test_deleting_an_import_removes_its_data_but_keeps_products(
+    session: AsyncSession, organization: Organization
+) -> None:
+    product = await make_product(session, organization.id, sku="SKU-1")
+    inventory_run = await ingest_inventory(
+        session,
+        organization_id=organization.id,
+        raw=csv_bytes("sku,stock_on_hand", "SKU-1,12"),
+    )
+    sales_run = await ingest_sales(
+        session,
+        organization_id=organization.id,
+        raw=csv_bytes("sku,date,units_sold", "SKU-1,2026-07-01,4"),
+    )
+
+    deleted_inventory = await delete_run(session, organization.id, inventory_run.id)
+    deleted_sales = await delete_run(session, organization.id, sales_run.id)
+
+    assert deleted_inventory.inventory_snapshots == 1
+    assert deleted_inventory.sales_records == 0
+    assert deleted_sales.inventory_snapshots == 0
+    assert deleted_sales.sales_records == 1
+    assert (await session.execute(select(func.count()).select_from(InventorySnapshot))).scalar_one() == 0
+    assert (await session.execute(select(func.count()).select_from(SalesRecord))).scalar_one() == 0
+    assert (await session.execute(select(Product).where(Product.id == product.id))).scalar_one().id == product.id
 
 
 async def service_list_runs(session: AsyncSession, organization: Organization):  # type: ignore[no-untyped-def]

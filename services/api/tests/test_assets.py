@@ -13,10 +13,11 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.models import AssetSource, AssetType, Organization, RightsStatus
 from app.modules.assets import service
 from app.modules.assets.schemas import AssetRegister, AssetUpdate
-from app.modules.assets.storage import LocalMediaStorage, safe_object_name
+from app.modules.assets.storage import LocalMediaStorage, build_storage, safe_object_name
 from tests.factories import make_product
 
 
@@ -31,6 +32,20 @@ def png_bytes(width: int = 64, height: int = 48) -> bytes:
     buffer = BytesIO()
     Image.new("RGB", (width, height), "navy").save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def test_local_mode_uses_local_storage_even_when_a_bucket_placeholder_exists(tmp_path: Path) -> None:
+    settings = Settings(
+        env="local",
+        database_url="sqlite+aiosqlite:///:memory:",
+        media_bucket="pourcast-media-local",
+        media_base_url="http://localhost:8080/media",
+        media_local_dir=str(tmp_path),
+    )
+
+    selected = build_storage(settings)
+
+    assert isinstance(selected, LocalMediaStorage)
 
 
 async def test_upload_stores_the_file_and_records_a_public_url(

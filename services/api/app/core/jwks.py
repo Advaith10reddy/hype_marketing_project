@@ -1,7 +1,11 @@
 """Cached JWKS fetcher.
 
-Auth providers rotate signing keys, so we cache by TTL *and* refresh on an unknown `kid` (rate-limited,
-so a bogus token can't turn into a fetch storm).
+Its only remaining caller is `core/worker_auth.py`, which verifies the Google-signed OIDC tokens Cloud
+Tasks and Cloud Scheduler present to `/workers/*`. User authentication no longer goes through an
+external issuer — see `core/tokens.py`.
+
+Google rotates its signing keys, so we cache by TTL *and* refresh on an unknown `kid` (rate-limited, so
+a bogus token can't turn into a fetch storm).
 """
 
 from __future__ import annotations

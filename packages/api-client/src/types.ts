@@ -10,11 +10,17 @@ import type { components } from "./generated/schema";
 
 // --- Identity (Phase 0) ---------------------------------------------------
 export type MeResponse = components["schemas"]["MeResponse"];
+export type LoginRequest = components["schemas"]["LoginRequest"];
+export type LoginResponse = components["schemas"]["LoginResponse"];
+export type AuthenticatedUser = components["schemas"]["AuthenticatedUser"];
 export type OrganizationSummary = components["schemas"]["OrganizationSummary"];
 export type UserRole = components["schemas"]["UserRole"];
 export type OrganizationStatus = components["schemas"]["OrganizationStatus"];
 export type HealthResponse = components["schemas"]["HealthResponse"];
 export type ReadyResponse = components["schemas"]["ReadyResponse"];
+export type AIConfiguration = components["schemas"]["AIConfigurationRead"];
+export type AIConfigurationUpdate = components["schemas"]["AIConfigurationUpdate"];
+export type ConfiguredAIProvider = components["schemas"]["ConfiguredAIProvider"];
 
 // --- Catalog (Phase 1) ----------------------------------------------------
 export type ProductRead = components["schemas"]["ProductRead"];
@@ -30,6 +36,7 @@ export type MoverClass = components["schemas"]["MoverClass"];
 // --- Ingestion (Phase 1) --------------------------------------------------
 export type IngestionRun = components["schemas"]["IngestionRunRead"];
 export type IngestionRunResult = components["schemas"]["IngestionRunResult"];
+export type IngestionDeleteResult = components["schemas"]["IngestionDeleteResult"];
 export type IngestionKind = components["schemas"]["IngestionKind"];
 export type IngestionStatus = components["schemas"]["IngestionStatus"];
 export type PosAdapterInfo = components["schemas"]["PosAdapterInfo"];
@@ -65,6 +72,7 @@ export type DraftStatus = components["schemas"]["DraftStatus"];
 export type DraftOrigin = components["schemas"]["DraftOrigin"];
 export type ComplianceStatus = components["schemas"]["ComplianceStatus"];
 export type DecisionRun = components["schemas"]["DecisionRunRead"];
+export type CampaignGoal = components["schemas"]["CampaignGoal"];
 export type Campaign = components["schemas"]["CampaignRead"];
 export type CampaignPromptResponse = components["schemas"]["CampaignPromptResponse"];
 export type Approval = components["schemas"]["ApprovalRead"];

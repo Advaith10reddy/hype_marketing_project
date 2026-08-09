@@ -157,6 +157,33 @@ def parse_int(value: str, *, field_name: str) -> int:
         raise ValueError(f"{field_name} is not a whole number: {value!r}") from exc
 
 
+def parse_positive_components(value: str, *, field_name: str) -> int:
+    """Sum the positive whole-number components in a POS inventory cell.
+
+    Some POS exports put adjustments from multiple locations in one field, for example
+    ``"14.00, -5.00"``. The retailer's import policy is to ignore the negative adjustments,
+    so that value becomes 14. A wholly negative value becomes zero, which correctly records an
+    out-of-stock item without allowing negative stock into the database.
+    """
+    text = value.strip()
+    if not text:
+        raise ValueError(f"{field_name} is required")
+
+    total = 0
+    for component in text.split(","):
+        cleaned = _CURRENCY_NOISE.sub("", component)
+        if not cleaned:
+            raise ValueError(f"{field_name} is not a whole number: {value!r}")
+        try:
+            parsed = Decimal(cleaned)
+        except InvalidOperation as exc:
+            raise ValueError(f"{field_name} is not a whole number: {value!r}") from exc
+        if parsed != parsed.to_integral_value():
+            raise ValueError(f"{field_name} is not a whole number: {value!r}")
+        total += max(int(parsed), 0)
+    return total
+
+
 def parse_decimal(value: str, *, field_name: str) -> Decimal:
     cleaned = _CURRENCY_NOISE.sub("", value)
     if not cleaned:

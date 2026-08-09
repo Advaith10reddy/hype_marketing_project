@@ -4,6 +4,24 @@
  */
 
 export interface paths {
+    "/ai-configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Configuration */
+        get: operations["read_configuration_ai_configuration_get"];
+        /** Update Configuration */
+        put: operations["update_configuration_ai_configuration_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/analytics/engagement": {
         parameters: {
             query?: never;
@@ -218,6 +236,46 @@ export interface paths {
         get: operations["list_audit_log_audit_log_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Exchange an email and password for an access token
+         * @description Credentials are checked against the `users` table. A wrong password, an unknown address, and an account with no password set are indistinguishable in both the response and the time taken.
+         */
+        post: operations["login_auth_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End the session
+         * @description Access tokens are stateless, so this endpoint does not revoke anything — the client discards its token. It exists so the frontend has a single place to call, and so introducing server-side revocation later needs no frontend change. It deliberately does not require a valid token: signing out with an already-expired one must still succeed.
+         */
+        post: operations["logout_auth_logout_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -551,6 +609,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ingestion/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete an import and its imported data
+         * @description Removes the import history record and inventory or sales rows introduced by that import. Products are retained. Deleting a sales import does not restore an earlier value that this import replaced.
+         */
+        delete: operations["delete_run_ingestion_runs__run_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ingestion/sales": {
         parameters: {
             query?: never;
@@ -831,6 +909,26 @@ export interface paths {
         put?: never;
         /** Run the compliance checker */
         post: operations["check_compliance_post_drafts__draft_id__check_compliance_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/post-drafts/{draft_id}/generate-artwork": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate or retry artwork for an existing draft
+         * @description Runs only the media step. This is used after the selected SKU's missing cutout is supplied; it does not reselect the product or spend another text-model request.
+         */
+        post: operations["generate_artwork_post_drafts__draft_id__generate_artwork_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1432,6 +1530,112 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AIConfigurationRead */
+        AIConfigurationRead: {
+            /** Custom Api Key Configured */
+            custom_api_key_configured: boolean;
+            /** Custom Base Url */
+            custom_base_url: string;
+            /** Custom Image Model */
+            custom_image_model: string;
+            /** Custom Text Model */
+            custom_text_model: string;
+            /** Environment Provider */
+            environment_provider: string;
+            /** Gemini Api Key Configured */
+            gemini_api_key_configured: boolean;
+            /** Gemini Base Url */
+            gemini_base_url: string;
+            /** Gemini Image Model */
+            gemini_image_model: string;
+            /** Gemini Text Model */
+            gemini_text_model: string;
+            /** Local Bottle Cutout Dir */
+            local_bottle_cutout_dir: string;
+            /** Openai Api Key Configured */
+            openai_api_key_configured: boolean;
+            /** Openai Base Url */
+            openai_base_url: string;
+            /** Openai Image Model */
+            openai_image_model: string;
+            /** Openai Image Quality */
+            openai_image_quality: string;
+            /** Openai Text Model */
+            openai_text_model: string;
+            provider: components["schemas"]["ConfiguredAIProvider"];
+            /** Vertex Auth Mode */
+            vertex_auth_mode: string;
+            /** Vertex Image Model */
+            vertex_image_model: string;
+            /** Vertex Location */
+            vertex_location: string;
+            /** Vertex Project */
+            vertex_project: string;
+            /** Vertex Text Model */
+            vertex_text_model: string;
+        };
+        /** AIConfigurationUpdate */
+        AIConfigurationUpdate: {
+            /**
+             * Clear Custom Api Key
+             * @default false
+             */
+            clear_custom_api_key: boolean;
+            /**
+             * Clear Gemini Api Key
+             * @default false
+             */
+            clear_gemini_api_key: boolean;
+            /**
+             * Clear Openai Api Key
+             * @default false
+             */
+            clear_openai_api_key: boolean;
+            /**
+             * Clear Vertex Service Account
+             * @default false
+             */
+            clear_vertex_service_account: boolean;
+            /** Custom Api Key */
+            custom_api_key?: string | null;
+            /** Custom Base Url */
+            custom_base_url?: string | null;
+            /** Custom Image Model */
+            custom_image_model?: string | null;
+            /** Custom Text Model */
+            custom_text_model?: string | null;
+            /** Gemini Api Key */
+            gemini_api_key?: string | null;
+            /** Gemini Base Url */
+            gemini_base_url?: string | null;
+            /** Gemini Image Model */
+            gemini_image_model?: string | null;
+            /** Gemini Text Model */
+            gemini_text_model?: string | null;
+            /** Local Bottle Cutout Dir */
+            local_bottle_cutout_dir?: string | null;
+            /** Openai Api Key */
+            openai_api_key?: string | null;
+            /** Openai Base Url */
+            openai_base_url?: string | null;
+            /** Openai Image Model */
+            openai_image_model?: string | null;
+            /** Openai Image Quality */
+            openai_image_quality?: string | null;
+            /** Openai Text Model */
+            openai_text_model?: string | null;
+            provider: components["schemas"]["ConfiguredAIProvider"];
+            /** Vertex Image Model */
+            vertex_image_model?: string | null;
+            /** Vertex Location */
+            vertex_location?: string | null;
+            /** Vertex Project */
+            vertex_project?: string | null;
+            /** Vertex Service Account Json */
+            vertex_service_account_json?: string | null;
+            /** Vertex Text Model */
+            vertex_text_model?: string | null;
+        };
         /** AdjustmentEntry */
         AdjustmentEntry: {
             dimension: components["schemas"]["RollupDimension"];
@@ -1632,6 +1836,24 @@ export interface components {
              */
             organization_id: string;
         };
+        /**
+         * AuthenticatedUser
+         * @description The signed-in user, as the frontend stores it alongside the token.
+         */
+        AuthenticatedUser: {
+            /** Display Name */
+            display_name: string | null;
+            /** Email */
+            email: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Organization Id */
+            organization_id: string | null;
+            role: components["schemas"]["UserRole"];
+        };
         /** Body_import_products_products_import_csv_post */
         Body_import_products_products_import_csv_post: {
             /** File */
@@ -1664,7 +1886,17 @@ export interface components {
         Body_upload_sales_ingestion_sales_post: {
             /** File */
             file: string;
+            /** Period End */
+            period_end?: string | null;
+            /** Period Start */
+            period_start?: string | null;
         };
+        /**
+         * CampaignGoal
+         * @description The commercial outcome the decision engine should prioritise.
+         * @enum {string}
+         */
+        CampaignGoal: "auto" | "maximize_profit" | "move_overstock" | "revive_slow_sellers" | "promote_fast_sellers" | "holiday_campaign" | "new_arrival";
         /**
          * CampaignOrigin
          * @enum {string}
@@ -1754,6 +1986,14 @@ export interface components {
             /** Components */
             components: {
                 [key: string]: number;
+            };
+            /** Confidence */
+            confidence: string;
+            /** Confidence Score */
+            confidence_score: number;
+            /** Metrics */
+            metrics: {
+                [key: string]: unknown;
             };
             /** Name */
             name: string;
@@ -1867,6 +2107,11 @@ export interface components {
          * @enum {string}
          */
         ComplianceStatus: "unchecked" | "passed" | "failed";
+        /**
+         * ConfiguredAIProvider
+         * @enum {string}
+         */
+        ConfiguredAIProvider: "environment" | "openai" | "gemini" | "vertex" | "custom";
         /**
          * CorrelationEntry
          * @description Deliberately verbose. Every consumer gets the caveats alongside the number, so no UI can render
@@ -2091,9 +2336,12 @@ export interface components {
          * @description On-demand generation. Overriding `product_id` skips the decision engine entirely.
          */
         GenerateDraftRequest: {
+            /** @default auto */
+            campaign_goal: components["schemas"]["CampaignGoal"];
             /** Campaign Id */
             campaign_id?: string | null;
             engagement_type?: components["schemas"]["EngagementType"] | null;
+            focus_category?: components["schemas"]["ProductCategory"] | null;
             /** Operator Brief */
             operator_brief?: string | null;
             post_type?: components["schemas"]["PostType"] | null;
@@ -2159,6 +2407,26 @@ export interface components {
             existing: number;
             /** Years */
             years: number[];
+        };
+        /**
+         * IngestionDeleteResult
+         * @description What was removed when an operator deletes an import.
+         */
+        IngestionDeleteResult: {
+            /**
+             * Deleted Run Id
+             * Format: uuid
+             */
+            deleted_run_id: string;
+            /**
+             * Products Retained
+             * @default true
+             */
+            products_retained: boolean;
+            /** Removed Inventory Snapshots */
+            removed_inventory_snapshots: number;
+            /** Removed Sales Records */
+            removed_sales_records: number;
         };
         /**
          * IngestionKind
@@ -2323,6 +2591,40 @@ export interface components {
             url: string | null;
             /** Venue */
             venue: string | null;
+        };
+        /** LoginRequest */
+        LoginRequest: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
+        };
+        /** LoginResponse */
+        LoginResponse: {
+            /** Access Token */
+            access_token: string;
+            /** Expires In */
+            expires_in: number;
+            /**
+             * Token Type
+             * @default bearer
+             */
+            token_type: string;
+            user: components["schemas"]["AuthenticatedUser"];
+        };
+        /**
+         * LogoutResponse
+         * @description Access tokens are stateless, so logout is the client discarding the token.
+         *
+         *     The endpoint exists so the frontend has one place to call and so adding server-side revocation
+         *     later is not a breaking change.
+         */
+        LogoutResponse: {
+            /**
+             * Status
+             * @default signed_out
+             */
+            status: string;
         };
         /**
          * MeResponse
@@ -2606,10 +2908,10 @@ export interface components {
         PostDraftRead: {
             /** Asset Ids */
             asset_ids: unknown[];
-            /** Campaign Id */
-            campaign_id: string | null;
             /** Automation Key */
             automation_key: string | null;
+            /** Campaign Id */
+            campaign_id: string | null;
             /** Caption */
             caption: string;
             /** Compliance Report */
@@ -2900,8 +3202,20 @@ export interface components {
          *     products table is useful to a human.
          */
         ProductSignalsRead: {
+            /** Confidence */
+            confidence: string;
+            /** Confidence Score */
+            confidence_score: number;
             /** Days Of Cover */
             days_of_cover: string | null;
+            /** Days Since Last Sale */
+            days_since_last_sale: number | null;
+            /** History Days */
+            history_days: number;
+            /** Last Positive Sale At */
+            last_positive_sale_at: string | null;
+            /** Last Sale Precision Days */
+            last_sale_precision_days: number | null;
             mover_class: components["schemas"]["MoverClass"];
             /** Revenue */
             revenue: string;
@@ -2910,8 +3224,18 @@ export interface components {
             stock_captured_at: string | null;
             /** Stock On Hand */
             stock_on_hand: number | null;
+            /** Trend */
+            trend: string;
             /** Units Sold */
             units_sold: number;
+            /** Units Sold 14D */
+            units_sold_14d: number;
+            /** Units Sold 30D */
+            units_sold_30d: number;
+            /** Units Sold 7D */
+            units_sold_7d: number;
+            /** Units Sold 90D */
+            units_sold_90d: number;
             /** Velocity Per Day */
             velocity_per_day: string;
             /** Window Days */
@@ -3246,8 +3570,14 @@ export interface components {
         };
         /** ScorePreviewResponse */
         ScorePreviewResponse: {
+            /** Campaign Goal */
+            campaign_goal: string;
             /** Candidates */
             candidates: components["schemas"]["CandidateRead"][];
+            /** Category Opportunities */
+            category_opportunities: {
+                [key: string]: unknown;
+            }[];
             /** Excluded */
             excluded: {
                 [key: string]: unknown;
@@ -3420,6 +3750,59 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    read_configuration_ai_configuration_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIConfigurationRead"];
+                };
+            };
+        };
+    };
+    update_configuration_ai_configuration_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIConfigurationUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIConfigurationRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_engagement_analytics_engagement_get: {
         parameters: {
             query?: {
@@ -3919,6 +4302,66 @@ export interface operations {
             };
         };
     };
+    login_auth_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
+                };
+            };
+            /** @description Invalid credentials, or the account is deactivated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    logout_auth_logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogoutResponse"];
+                };
+            };
+        };
+    };
     list_campaigns_campaigns_get: {
         parameters: {
             query?: {
@@ -4182,6 +4625,8 @@ export interface operations {
         parameters: {
             query?: {
                 target_date?: string | null;
+                category?: components["schemas"]["ProductCategory"] | null;
+                campaign_goal?: components["schemas"]["CampaignGoal"];
                 limit?: number;
             };
             header?: never;
@@ -4450,6 +4895,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_IngestionRunRead_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_run_ingestion_runs__run_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestionDeleteResult"];
                 };
             };
             /** @description Validation Error */
@@ -4915,6 +5391,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ComplianceCheckResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_artwork_post_drafts__draft_id__generate_artwork_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostDraftRead"];
                 };
             };
             /** @description Validation Error */

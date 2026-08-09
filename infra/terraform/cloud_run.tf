@@ -14,10 +14,9 @@ locals {
     GCP_PROJECT              = var.project_id
     GCP_REGION               = var.region
     MEDIA_BUCKET             = google_storage_bucket.media.name
-    AUTH_JWKS_URL            = var.auth_jwks_url
-    AUTH_ISSUER              = var.auth_issuer
-    AUTH_AUDIENCE            = var.auth_audience
     CORS_ORIGINS             = join(",", var.cors_origins)
+
+    AUTH_ACCESS_TOKEN_TTL_SECONDS = tostring(var.auth_access_token_ttl_seconds)
     TASKS_LOCATION           = var.region
     TASKS_QUEUE_PUBLISH      = google_cloud_tasks_queue.publish.name
     TASKS_QUEUE_INSIGHTS     = google_cloud_tasks_queue.insights.name
@@ -38,7 +37,8 @@ locals {
   }
 
   secret_env = {
-    ENCRYPTION_KEY = google_secret_manager_secret.app["encryption-key"].secret_id
+    ENCRYPTION_KEY    = google_secret_manager_secret.app["encryption-key"].secret_id
+    AUTH_TOKEN_SECRET = google_secret_manager_secret.app["auth-token-secret"].secret_id
   }
 
   optional_secret_env = merge(

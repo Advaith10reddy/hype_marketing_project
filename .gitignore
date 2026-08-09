@@ -33,6 +33,8 @@ crash.log
 .ruff_cache/
 .mypy_cache/
 .pytest_cache/
+services/api/test-tmp/
+services/api/var/
 .turbo/
 coverage/
 htmlcov/

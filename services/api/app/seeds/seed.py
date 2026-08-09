@@ -5,7 +5,13 @@ updates the settings row and leaves existing users alone.
 
     python -m app.seeds.seed --org-name "Demo Liquor & Wine" --admin-email you@example.com
 
-The admin's `auth_provider_id` can be left unset — the first sign-in binds it by matching the email.
+Passwords come from the environment, never from source or a default:
+
+    SEED_ADMIN_EMAIL=... SEED_ADMIN_PASSWORD=... python -m app.seeds.seed
+
+With no password set the account is still created — it simply cannot sign in until someone runs
+`python -m app.seeds.set_password`. That is the deliberate failure mode: a seeded account with a
+known password is a backdoor, and this repository is handed to a client.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_sessionmaker
 from app.core.logging import configure_logging
+from app.core.passwords import MIN_PASSWORD_LENGTH, hash_password
 from app.models import Organization, OrganizationStatus, OrgSettings, User, UserRole
 from app.modules.calendars.service import seed_holidays, seed_themes
 
@@ -56,9 +63,11 @@ async def seed(
     admin_email: str,
     admin_name: str,
     admin_subject: str | None,
+    admin_password: str | None = None,
     client_email: str | None = None,
     client_name: str = "Demo Store Owner",
     client_subject: str | None = None,
+    client_password: str | None = None,
 ) -> None:
     org = (
         await session.execute(select(Organization).where(Organization.name == org_name))
@@ -111,19 +120,20 @@ async def seed(
     ).scalar_one_or_none()
 
     if admin is None:
-        session.add(
-            User(
-                organization_id=org.id,
-                email=admin_email.lower(),
-                display_name=admin_name,
-                role=UserRole.DEV_ADMIN,
-                auth_provider_id=admin_subject,
-                is_active=True,
-            )
+        admin = User(
+            organization_id=org.id,
+            email=admin_email.lower(),
+            display_name=admin_name,
+            role=UserRole.DEV_ADMIN,
+            auth_provider_id=admin_subject,
+            is_active=True,
         )
+        session.add(admin)
         logger.info("seed_admin_created", extra={"email": admin_email.lower()})
     else:
         logger.info("seed_admin_exists", extra={"email": admin_email.lower()})
+
+    _apply_password(admin, admin_password, label="admin")
 
     # A client-role user so the client dashboard can be exercised too. The two apps admit different
     # roles, so one account cannot demonstrate both.
@@ -133,19 +143,20 @@ async def seed(
         ).scalar_one_or_none()
 
         if client_user is None:
-            session.add(
-                User(
-                    organization_id=org.id,
-                    email=client_email.lower(),
-                    display_name=client_name,
-                    role=UserRole.CLIENT_ADMIN,
-                    auth_provider_id=client_subject,
-                    is_active=True,
-                )
+            client_user = User(
+                organization_id=org.id,
+                email=client_email.lower(),
+                display_name=client_name,
+                role=UserRole.CLIENT_ADMIN,
+                auth_provider_id=client_subject,
+                is_active=True,
             )
+            session.add(client_user)
             logger.info("seed_client_user_created", extra={"email": client_email.lower()})
         else:
             logger.info("seed_client_user_exists", extra={"email": client_email.lower()})
+
+        _apply_password(client_user, client_password, label="client")
 
     await session.commit()
 
@@ -160,6 +171,34 @@ async def seed(
     )
 
 
+def _apply_password(user: User, password: str | None, *, label: str) -> None:
+    """Set the password when one was supplied, and say plainly what happened when it was not.
+
+    Re-running with the same env is how an operator resets a forgotten demo password, so this
+    overwrites rather than skipping when a hash already exists.
+    """
+    if not password:
+        if user.password_hash is None:
+            logger.warning(
+                "seed_password_not_set",
+                extra={
+                    "account": label,
+                    "email": user.email,
+                    "hint": f"set SEED_{label.upper()}_PASSWORD, or run app.seeds.set_password",
+                },
+            )
+        return
+
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise SystemExit(
+            f"The {label} password is shorter than {MIN_PASSWORD_LENGTH} characters. "
+            "Refusing to seed a weak credential."
+        )
+
+    user.password_hash = hash_password(password)
+    logger.info("seed_password_set", extra={"account": label, "email": user.email})
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Seed the PourCast core tables")
     parser.add_argument("--org-name", default=os.getenv("SEED_ORG_NAME", "Demo Liquor & Wine"))
@@ -171,7 +210,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--admin-subject",
         default=os.getenv("SEED_ADMIN_AUTH_PROVIDER_ID", "demo-admin"),
-        help="Auth provider subject. Local dev uses it as `Bearer dev:<subject>`.",
+        help="Local `Bearer dev:<subject>` bypass identifier. Unrelated to password sign-in.",
+    )
+    parser.add_argument(
+        "--admin-password",
+        default=os.getenv("SEED_ADMIN_PASSWORD", ""),
+        help="Env only (SEED_ADMIN_PASSWORD). Omit to leave the account unable to sign in.",
     )
     parser.add_argument(
         "--client-email",
@@ -181,6 +225,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--client-name", default=os.getenv("SEED_CLIENT_NAME", "Demo Store Owner"))
     parser.add_argument(
         "--client-subject", default=os.getenv("SEED_CLIENT_AUTH_PROVIDER_ID", "demo-client")
+    )
+    parser.add_argument(
+        "--client-password",
+        default=os.getenv("SEED_CLIENT_PASSWORD", ""),
+        help="Env only (SEED_CLIENT_PASSWORD). Omit to leave the account unable to sign in.",
     )
     return parser.parse_args()
 
@@ -198,9 +247,11 @@ async def main() -> None:
             admin_email=args.admin_email,
             admin_name=args.admin_name,
             admin_subject=args.admin_subject or None,
+            admin_password=args.admin_password or None,
             client_email=args.client_email or None,
             client_name=args.client_name,
             client_subject=args.client_subject or None,
+            client_password=args.client_password or None,
         )
     logger.info("seed_complete")
 

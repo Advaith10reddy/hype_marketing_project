@@ -50,5 +50,6 @@ jobs:
         run: pnpm -r typecheck
 
       - name: Build both dashboards
-        # No Clerk keys in CI: the apps build in local-auth mode, which is enough to catch build errors.
+        # No auth configuration needed: the dashboards read only NEXT_PUBLIC_API_BASE_URL, and the
+        # sign-in flow is a runtime call to the backend rather than a build-time SDK.
         run: pnpm -r build

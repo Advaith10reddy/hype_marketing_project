@@ -21,12 +21,15 @@ from app.core.db import get_session
 from app.core.worker_auth import VerifiedWorkerCall
 from app.modules.analytics import service as analytics_service
 from app.modules.analytics.schemas import ClassificationResponse, CollectionResponse
+from app.modules.assets.storage import get_storage
 from app.modules.calendars import service as calendars_service
 from app.modules.calendars.schemas import EventRefreshResult
 from app.modules.generation import service as generation_service
 from app.modules.generation.enums import PostType
 from app.modules.generation.models import DraftOrigin, PostDraft
+from app.modules.integrations.configuration import effective_ai_settings
 from app.modules.integrations.llm import LLMError, get_llm_client
+from app.modules.integrations.renderer import NullCreativeRenderer, get_creative_renderer
 from app.modules.optimization import service as optimization_service
 from app.modules.optimization.schemas import (
     OptimizationResponse,
@@ -159,7 +162,14 @@ async def plan_day_worker(
         draft_ids: list[str] = []
         error: str | None = None
         # One organization failing must not stop the others — this is a shared daily job.
-        llm = get_llm_client(settings, session=session, organization_id=organization.id)
+        runtime_settings = await effective_ai_settings(session, organization.id, settings)
+        llm = get_llm_client(runtime_settings, session=session, organization_id=organization.id)
+        candidate_renderer = get_creative_renderer(
+            runtime_settings, session=session, organization_id=organization.id
+        )
+        renderer = (
+            None if isinstance(candidate_renderer, NullCreativeRenderer) else candidate_renderer
+        )
         existing_daily = await _auto_drafts_for_day(session, organization.id, day)
         existing_keys = {draft.automation_key for draft in existing_daily if draft.automation_key}
         daily_target = max(settings.daily_draft_count, 0)
@@ -191,6 +201,9 @@ async def plan_day_worker(
                     day,
                     post_type=post_type,
                     automation_key=automation_key,
+                    renderer=renderer,
+                    storage=get_storage() if renderer is not None else None,
+                    bottle_cutout_dir=runtime_settings.local_bottle_cutout_dir,
                 )
                 draft_ids.append(str(draft.id))
                 if post_type is PostType.VIDEO:
@@ -418,7 +431,8 @@ async def analyze_comments_worker(
     classified = 0
 
     for organization in await _active_organizations(session):
-        llm = get_llm_client(settings, session=session, organization_id=organization.id)
+        runtime_settings = await effective_ai_settings(session, organization.id, settings)
+        llm = get_llm_client(runtime_settings, session=session, organization_id=organization.id)
         classified += await analytics_service.classify_comments(session, organization.id, llm)
 
     logger.info(
@@ -524,7 +538,8 @@ async def draft_replies_worker(
     suggested = 0
 
     for organization in await _active_organizations(session):
-        llm = get_llm_client(settings, session=session, organization_id=organization.id)
+        runtime_settings = await effective_ai_settings(session, organization.id, settings)
+        llm = get_llm_client(runtime_settings, session=session, organization_id=organization.id)
         suggested += await optimization_service.suggest_replies_for_pending(
             session, organization, llm
         )

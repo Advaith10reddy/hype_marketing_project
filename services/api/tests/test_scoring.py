@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from app.modules.catalog.models import Product, ProductCategory
+from app.modules.decisioning.enums import CampaignGoal
 from app.modules.decisioning.scoring import (
     EventContext,
     HolidayContext,
@@ -18,6 +19,7 @@ from app.modules.decisioning.scoring import (
     ScoringWeights,
     build_rationale,
     score_products,
+    select_commercial_candidate,
     top_matching_theme,
 )
 from app.modules.ingestion.metrics import ProductSignals
@@ -126,6 +128,49 @@ def test_changing_weights_changes_the_ranking_predictably() -> None:
     assert score([fast, slow], signals, weights=ride_fast).candidates[0].sku == "FAST"
 
 
+def test_campaign_goal_changes_the_commercial_winner() -> None:
+    profitable = make_product("PROFIT", cost="10.00", price="50.00")
+    overstocked = make_product("OVERSTOCK", cost="20.00", price="30.00")
+    signals = {
+        profitable.id: make_signals(profitable, stock=30, units=56),
+        overstocked.id: make_signals(overstocked, stock=400, units=1),
+    }
+
+    maximize = score_products(
+        [profitable, overstocked],
+        signals,
+        ScoringContext(target_date=TARGET),
+        campaign_goal=CampaignGoal.MAXIMIZE_PROFIT,
+    )
+    clear_stock = score_products(
+        [profitable, overstocked],
+        signals,
+        ScoringContext(target_date=TARGET),
+        campaign_goal=CampaignGoal.MOVE_OVERSTOCK,
+    )
+
+    assert maximize.candidates[0].sku == "PROFIT"
+    assert clear_stock.candidates[0].sku == "OVERSTOCK"
+
+
+def test_manual_category_selection_never_falls_back_to_another_category() -> None:
+    whiskey = make_product("WHI", category=ProductCategory.WHISKEY, cost="5", price="50")
+    rum = make_product("RUM", category=ProductCategory.RUM, cost="25", price="30")
+    result = score(
+        [whiskey, rum],
+        [make_signals(whiskey, stock=40, units=20), make_signals(rum, stock=40, units=2)],
+    )
+
+    chosen, opportunities = select_commercial_candidate(result, ProductCategory.RUM)
+
+    assert chosen is not None
+    assert chosen.sku == "RUM"
+    assert {item.category for item in opportunities} == {
+        ProductCategory.WHISKEY,
+        ProductCategory.RUM,
+    }
+
+
 def test_inactive_and_out_of_stock_products_are_excluded() -> None:
     live = make_product("LIVE")
     retired = make_product("RETIRED", active=False)
@@ -142,6 +187,20 @@ def test_inactive_and_out_of_stock_products_are_excluded() -> None:
     reasons = {exclusion.sku: exclusion.reason for exclusion in result.excluded}
     assert reasons["RETIRED"] == "inactive"
     assert reasons["EMPTY"] == "out of stock"
+
+
+def test_non_alcohol_inventory_items_are_never_marketing_candidates() -> None:
+    whiskey = make_product("WHISKEY")
+    cigarettes = make_product("CIGARETTES", category=ProductCategory.OTHER)
+    cigarettes.attributes = {"category_group_name": "CIGARETTES"}
+
+    result = score(
+        [whiskey, cigarettes],
+        [make_signals(whiskey, stock=10, units=2), make_signals(cigarettes, stock=500, units=100)],
+    )
+
+    assert [candidate.sku for candidate in result.candidates] == ["WHISKEY"]
+    assert result.excluded[0].reason == "not eligible for alcohol marketing"
 
 
 def test_out_of_stock_can_be_allowed_by_configuration() -> None:

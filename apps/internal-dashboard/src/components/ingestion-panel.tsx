@@ -39,7 +39,7 @@ type Notice = { tone: "info" | "warning" | "error"; text: string };
 const UPLOADS: { kind: UploadKind; title: string; description: string; columns: string }[] = [
   {
     kind: "catalog",
-    title: "Product catalogue",
+    title: "Product catalogue (optional)",
     description:
       "Creates or updates products by SKU. Any column we don't recognise is kept on the product for the caption writer to use later.",
     columns: "sku, name, category, brand, cost, price, abv, size_ml, …",
@@ -49,14 +49,15 @@ const UPLOADS: { kind: UploadKind; title: string; description: string; columns: 
     title: "Inventory",
     description:
       "Appends a stock snapshot. Snapshots are history, not a running total — re-uploading the identical file does nothing.",
-    columns: "sku, stock_on_hand, captured_at (optional)",
+    columns:
+      "POS export: SKU, Stock Code, Name, Qty On Hand, Unit Cost, Unit Price (creates catalogue)",
   },
   {
     kind: "sales",
     title: "Sales",
     description:
       "Per-product period totals. A period already imported is updated rather than double-counted.",
-    columns: "sku, date, units_sold, revenue (optional)",
+    columns: "POS export: Stock Code, # Sold, Total Sales (select report dates below)",
   },
 ];
 
@@ -72,7 +73,15 @@ export function IngestionPanel() {
 
   // Each branch summarises its own result, so nothing needs casting back out of a union afterwards.
   const upload = useMutation({
-    mutationFn: async ({ kind, file }: { kind: UploadKind; file: File }): Promise<Notice> => {
+    mutationFn: async ({
+      kind,
+      file,
+      period,
+    }: {
+      kind: UploadKind;
+      file: File;
+      period?: { start: string; end: string };
+    }): Promise<Notice> => {
       if (kind === "catalog") {
         const result = await api.importProductsCsv(file);
         return {
@@ -82,7 +91,9 @@ export function IngestionPanel() {
       }
 
       const run =
-        kind === "inventory" ? await api.uploadInventoryCsv(file) : await api.uploadSalesCsv(file);
+        kind === "inventory"
+          ? await api.uploadInventoryCsv(file)
+          : await api.uploadSalesCsv(file, period);
 
       if (run.duplicate) {
         return { tone: "info", text: "That exact file was already imported, so nothing changed." };
@@ -100,6 +111,20 @@ export function IngestionPanel() {
     onError: (error: Error) => setMessage({ tone: "error", text: error.message }),
   });
 
+  const deleteRun = useMutation({
+    mutationFn: (runId: string) => api.deleteIngestionRun(runId),
+    onSuccess: (result) => {
+      const removed = result.removed_inventory_snapshots + result.removed_sales_records;
+      setMessage({
+        tone: "info",
+        text: `Import deleted. ${removed} imported data row${removed === 1 ? "" : "s"} removed; products were kept.`,
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.ingestionRuns });
+      void queryClient.invalidateQueries({ queryKey: ["products"] });
+    },
+    onError: (error: Error) => setMessage({ tone: "error", text: error.message }),
+  });
+
   return (
     <div className="grid gap-6">
       {message ? <Alert tone={message.tone}>{message.text}</Alert> : null}
@@ -110,7 +135,7 @@ export function IngestionPanel() {
             key={config.kind}
             {...config}
             busy={upload.isPending}
-            onFile={(file) => upload.mutate({ kind: config.kind, file })}
+            onFile={(file, period) => upload.mutate({ kind: config.kind, file, period })}
           />
         ))}
       </div>
@@ -133,11 +158,17 @@ export function IngestionPanel() {
                   <Th>Status</Th>
                   <Th className="text-right">Imported</Th>
                   <Th className="text-right">Failed</Th>
+                  <Th className="text-right">Actions</Th>
                 </tr>
               </Thead>
               <Tbody>
                 {runs.data.items.map((run) => (
-                  <RunRow key={run.id} run={run} />
+                  <RunRow
+                    key={run.id}
+                    run={run}
+                    busy={deleteRun.isPending}
+                    onDelete={() => deleteRun.mutate(run.id)}
+                  />
                 ))}
               </Tbody>
             </Table>
@@ -153,19 +184,23 @@ export function IngestionPanel() {
 }
 
 function UploadCard({
+  kind,
   title,
   description,
   columns,
   busy,
   onFile,
 }: {
+  kind: UploadKind;
   title: string;
   description: string;
   columns: string;
   busy: boolean;
-  onFile: (file: File) => void;
+  onFile: (file: File, period?: { start: string; end: string }) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [periodStart, setPeriodStart] = useState("");
+  const [periodEnd, setPeriodEnd] = useState("");
 
   return (
     <Card>
@@ -175,6 +210,28 @@ function UploadCard({
       </CardHeader>
       <CardContent>
         <p className="mb-3 font-mono text-xs text-slate-500 dark:text-slate-400">{columns}</p>
+        {kind === "sales" ? (
+          <div className="mb-3 grid grid-cols-2 gap-2">
+            <label className="grid gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+              Report starts
+              <input
+                type="date"
+                value={periodStart}
+                onChange={(event) => setPeriodStart(event.target.value)}
+                className="rounded border border-slate-300 bg-white px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900"
+              />
+            </label>
+            <label className="grid gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+              Report ends
+              <input
+                type="date"
+                value={periodEnd}
+                onChange={(event) => setPeriodEnd(event.target.value)}
+                className="rounded border border-slate-300 bg-white px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900"
+              />
+            </label>
+          </div>
+        ) : null}
         <input
           ref={inputRef}
           type="file"
@@ -182,7 +239,12 @@ function UploadCard({
           className="hidden"
           onChange={(event) => {
             const file = event.target.files?.[0];
-            if (file) onFile(file);
+            if (file) {
+              onFile(
+                file,
+                periodStart && periodEnd ? { start: periodStart, end: periodEnd } : undefined,
+              );
+            }
             event.target.value = "";
           }}
         />
@@ -194,7 +256,15 @@ function UploadCard({
   );
 }
 
-function RunRow({ run }: { run: IngestionRun }) {
+function RunRow({
+  run,
+  busy,
+  onDelete,
+}: {
+  run: IngestionRun;
+  busy: boolean;
+  onDelete: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const errors = (run.error_detail?.errors ?? []) as IngestionRowError[];
 
@@ -223,10 +293,32 @@ function RunRow({ run }: { run: IngestionRun }) {
             0
           )}
         </Td>
+        <Td className="text-right">
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={busy}
+            onClick={() => {
+              const warning =
+                run.kind === "sales"
+                  ? " This cannot restore any earlier sales values this import replaced."
+                  : "";
+              if (
+                window.confirm(
+                  `Delete this ${run.kind} import? Its imported data rows and history entry will be removed. Products will stay.${warning}`,
+                )
+              ) {
+                onDelete();
+              }
+            }}
+          >
+            {busy ? "Deleting…" : "Delete import"}
+          </Button>
+        </Td>
       </tr>
       {open && errors.length > 0 ? (
         <tr>
-          <Td colSpan={6} className="bg-slate-50 dark:bg-slate-950/40">
+          <Td colSpan={7} className="bg-slate-50 dark:bg-slate-950/40">
             <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-400">
               {errors.map((error, index) => (
                 <li key={index}>

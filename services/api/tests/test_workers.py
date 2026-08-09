@@ -15,10 +15,8 @@ def deployed_settings() -> Settings:
     return Settings(
         env="staging",
         database_url="postgresql+asyncpg://u:p@localhost/db",
-        auth_jwks_url="https://example.test/.well-known/jwks.json",
-        auth_issuer="https://example.test",
-        auth_audience="pourcast-api",
         encryption_key="Zm9ydHktdHdvLWJ5dGVzLW9mLWtleS1tYXRlcmlhbCE=",
+        auth_token_secret="a-real-token-secret-with-enough-entropy-to-pass",
         worker_service_account="pourcast-worker@example.iam.gserviceaccount.com",
         worker_oidc_audience="https://api.example.test",
         auth_dev_bypass=False,
