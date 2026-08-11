@@ -3,7 +3,7 @@
 Seeds are scripts, not migrations (`02-DATA-MODEL.md` § Migration discipline). Re-running is safe: it
 updates the settings row and leaves existing users alone.
 
-    python -m app.seeds.seed --org-name "Demo Liquor & Wine" --admin-email you@example.com
+    python -m app.seeds.seed --org-name "Westford Wines and Spirits" --admin-email you@example.com
 
 Passwords come from the environment, never from source or a default:
 
@@ -51,6 +51,11 @@ DEFAULT_POSTING_WINDOWS: dict[str, object] = {
 DEFAULT_SCORING_WEIGHTS: dict[str, object] = {}
 
 DEFAULT_HASHTAGS: list[str] = ["#DrinkResponsibly", "#21Plus"]
+DEFAULT_ORG_NAME = "Westford Wines and Spirits"
+DEFAULT_ORG_TIMEZONE = "America/New_York"
+DEFAULT_ORG_CITY = "Westford"
+DEFAULT_ORG_STATE = "MA"
+LEGACY_DEMO_ORG_NAME = "Demo Liquor & Wine"
 
 
 async def seed(
@@ -72,6 +77,22 @@ async def seed(
     org = (
         await session.execute(select(Organization).where(Organization.name == org_name))
     ).scalar_one_or_none()
+
+    if org is None and org_name == DEFAULT_ORG_NAME:
+        org = (
+            await session.execute(
+                select(Organization).where(Organization.name == LEGACY_DEMO_ORG_NAME)
+            )
+        ).scalar_one_or_none()
+        if org is not None:
+            org.name = org_name
+            org.legal_name = org_name
+            org.timezone = timezone
+            org.city = city
+            org.state = state
+            logger.info(
+                "seed_organization_identity_migrated", extra={"organization_id": str(org.id)}
+            )
 
     if org is None:
         org = Organization(
@@ -201,10 +222,13 @@ def _apply_password(user: User, password: str | None, *, label: str) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Seed the PourCast core tables")
-    parser.add_argument("--org-name", default=os.getenv("SEED_ORG_NAME", "Demo Liquor & Wine"))
-    parser.add_argument("--timezone", default=os.getenv("SEED_ORG_TIMEZONE", "America/Chicago"))
-    parser.add_argument("--city", default=os.getenv("SEED_ORG_CITY", "Austin"))
-    parser.add_argument("--state", default=os.getenv("SEED_ORG_STATE", "TX"))
+    parser.add_argument(
+        "--org-name",
+        default=os.getenv("SEED_ORG_NAME", DEFAULT_ORG_NAME),
+    )
+    parser.add_argument("--timezone", default=os.getenv("SEED_ORG_TIMEZONE", DEFAULT_ORG_TIMEZONE))
+    parser.add_argument("--city", default=os.getenv("SEED_ORG_CITY", DEFAULT_ORG_CITY))
+    parser.add_argument("--state", default=os.getenv("SEED_ORG_STATE", DEFAULT_ORG_STATE))
     parser.add_argument("--admin-email", default=os.getenv("SEED_ADMIN_EMAIL", "admin@example.com"))
     parser.add_argument("--admin-name", default=os.getenv("SEED_ADMIN_NAME", "Demo Admin"))
     parser.add_argument(

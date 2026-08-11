@@ -117,9 +117,17 @@ JSON are encrypted at rest and never returned to the browser. Leaving a secret f
 the existing value.
 
 The selected provider is used for both post copy and artwork. OpenAI, Gemini, and Vertex all run the
-same bottle-aware creative-direction, reference-image, exact-product-compositing, short-copy, and
-format-layout pipeline. The custom option expects an endpoint that implements the OpenAI Responses
-and Images API request shapes.
+same bottle-aware creative-direction, bottle-free scene generation, exact-product-compositing,
+editorial framing, five-tier poster-copy hierarchy, mandatory price-tag, and format-layout pipeline.
+Event badges come from the active calendar, prices and guess-the-price mechanics are fixed by code,
+and product details are limited to verified catalog fields such as category, region, ABV, size, and
+supplied tasting notes. Keeping the bottle out of scene generation prevents a model-created duplicate;
+the real SKU cutout is placed exactly once by the local compositor. The custom option expects an
+endpoint that implements the OpenAI Responses and Images API request shapes.
+
+Every generated frame also carries the organization name as its header and the full store location in
+the Tier 5 footer. The seeded production identity is **Westford Wines and Spirits**, **Westford,
+Massachusetts**.
 
 Environment variables remain available as a deployment fallback. For example, to select OpenAI
 without using the dashboard (never commit the key):

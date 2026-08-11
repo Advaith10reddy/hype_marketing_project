@@ -62,6 +62,24 @@ DEFAULT_AGE_DISCLAIMER = "21+ only."
 DEFAULT_RESPONSIBILITY_LINE = "Please drink responsibly."
 DEFAULT_PLATFORMS = ["instagram", "facebook"]
 
+POSTER_FACT_ATTRIBUTE_LABELS: tuple[tuple[str, str], ...] = (
+    ("tasting_notes", "Tasting Notes"),
+    ("tasting_note", "Tasting Note"),
+    ("age_statement", "Age Statement"),
+    ("age", "Age"),
+    ("origin", "Origin"),
+    ("provenance", "Provenance"),
+    ("cask", "Cask"),
+    ("barrel", "Barrel"),
+    ("awards", "Awards"),
+    ("award", "Award"),
+    ("vintage", "Vintage"),
+    ("style", "Style"),
+    ("pairing", "Pairing"),
+    ("pairings", "Pairings"),
+)
+STATE_DISPLAY_NAMES = {"MA": "Massachusetts"}
+
 #: Weekday fallbacks when a theme has no explicit default. Saturday is the engagement day, and
 #: interactive posts are caption-based because native Story stickers cannot be posted via the APIs.
 WEEKDAY_ENGAGEMENT_FALLBACK: dict[int, EngagementType] = {
@@ -71,6 +89,58 @@ WEEKDAY_POST_TYPE_FALLBACK: dict[int, PostType] = {
     3: PostType.CAROUSEL,  # Thursday — throwback carousels
     6: PostType.REEL,  # Sunday — cocktail/pairing video
 }
+
+
+def _poster_product_facts(product: Product) -> list[str]:
+    """Build short, display-safe facts exclusively from catalog fields supplied by the retailer."""
+    facts: list[str] = []
+    non_marketing_categories = {"allocated", "liquor", "other", "spirits", "unknown", "n/a", "none"}
+    subcategory = (product.subcategory or "").strip()
+    category = product.category.value.replace("_", " ").strip()
+    category_fact = (
+        subcategory if subcategory.casefold() not in non_marketing_categories else category
+    )
+    if category_fact.casefold() not in non_marketing_categories:
+        facts.append(category_fact.title())
+
+    attributes = product.attributes or {}
+    used_values: set[str] = set()
+    for key, label in POSTER_FACT_ATTRIBUTE_LABELS:
+        raw = attributes.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, list):
+            value = ", ".join(str(item) for item in raw[:3])
+        elif isinstance(raw, (str, int, float)):
+            value = str(raw)
+        else:
+            continue
+        value = " ".join(value.split()).strip(" .")[:72]
+        if not value or value.casefold() in used_values:
+            continue
+        facts.append(f"{label}: {value}")
+        used_values.add(value.casefold())
+
+    if product.region:
+        facts.append(f"Region: {' '.join(product.region.split())[:64]}")
+
+    specifications: list[str] = []
+    if product.abv is not None:
+        abv = format(product.abv, "f").rstrip("0").rstrip(".")
+        specifications.append(f"{abv}% ABV")
+    if product.size_ml is not None:
+        specifications.append(f"{product.size_ml} ML")
+    if specifications:
+        facts.append(" • ".join(specifications))
+
+    return facts[:8]
+
+
+def _store_location(city: str | None, state: str | None) -> str:
+    city_label = " ".join((city or "Westford").split())
+    raw_state = " ".join((state or "Massachusetts").split())
+    state_label = STATE_DISPLAY_NAMES.get(raw_state.upper(), raw_state)
+    return f"{city_label}, {state_label}"
 
 
 @dataclass(slots=True)
@@ -197,6 +267,7 @@ async def build_generation_context(
         default_hashtags=default_hashtags,
         store_name=organization.name,
         store_city=organization.city,
+        store_state=organization.state,
         operator_brief=operator_brief,
         # Revealing the price would defeat a guess-the-price post.
         may_mention_price=engagement_type is not EngagementType.GUESS_PRICE,
@@ -249,26 +320,36 @@ async def _render_local_social_creative(
                 product_image_bytes=cutout_bytes,
                 product_image_content_type=cutout.content_type,
                 product_name=product.name,
+                # Product posters always carry a deliberate price-tag treatment. Guess-the-price
+                # posts keep the real value hidden, but still get a tag that reinforces the mechanic.
                 price=(
                     str(product.price)
                     if context.may_mention_price and product.price is not None
-                    else None
+                    else ("GUESS THE PRICE" if not context.may_mention_price else "PRICE IN STORE")
                 ),
                 theme_label=context.theme_label,
                 disclaimer=disclaimer,
                 headline=headline,
                 cta=cta,
-                store_name=organization.name,
+                store_name=context.store_name,
                 extra={
                     "category": product.category.value,
                     "subcategory": product.subcategory,
                     "brand": product.brand,
                     "region": product.region,
+                    "abv": str(product.abv) if product.abv is not None else None,
+                    "size_ml": product.size_ml,
+                    "verified_product_facts": _poster_product_facts(product),
                     "holiday_names": context.holiday_names,
+                    "event_titles": context.event_titles,
                     "target_platforms": context.target_platforms,
                     "target_date": context.target_date.isoformat(),
                     "post_type": context.post_type.value,
+                    "engagement_type": context.engagement_type.value,
                     "campaign_goal": context.commercial_goal,
+                    "store_city": context.store_city,
+                    "store_state": context.store_state,
+                    "store_location": _store_location(context.store_city, context.store_state),
                     "recent_creatives": recent_creatives,
                 },
             )
@@ -296,17 +377,13 @@ async def _render_local_social_creative(
     assets = []
     slide_meta: list[dict[str, Any]] = []
     for index, rendered in enumerate(rendered_set, start=1):
-        archetype = str(
-            (rendered.metadata.get("direction") or {}).get("archetype") or "directed"
-        )
+        archetype = str((rendered.metadata.get("direction") or {}).get("archetype") or "directed")
         asset = await assets_service.upload_asset(
             session,
             storage,
             organization_id=organization.id,
             data=rendered.image_bytes,
-            filename=(
-                f"social-{product.sku}-{context.target_date.isoformat()}-{index:02d}.png"
-            ),
+            filename=(f"social-{product.sku}-{context.target_date.isoformat()}-{index:02d}.png"),
             content_type=rendered.content_type,
             source=AssetSource.AI_GENERATED,
             rights_status=RightsStatus.UNVERIFIED,

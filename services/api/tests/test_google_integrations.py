@@ -8,7 +8,11 @@ import httpx
 from app.core.config import Settings
 from app.modules.integrations.google_media import GoogleMediaClient
 from app.modules.integrations.llm import GeminiAPILLMClient
-from app.modules.integrations.renderer import OpenAISocialRenderer, get_creative_renderer
+from app.modules.integrations.renderer import (
+    OpenAISocialRenderer,
+    VertexImageRenderer,
+    get_creative_renderer,
+)
 
 
 async def test_gemini_llm_uses_api_key_and_validates_post_copy() -> None:
@@ -151,3 +155,18 @@ def test_gemini_and_vertex_use_the_shared_directed_social_renderer() -> None:
     assert gemini.name == "gemini-social"
     assert isinstance(vertex, OpenAISocialRenderer)
     assert vertex.name == "vertex-social"
+
+
+def test_vertex_imagen_model_routes_to_the_predict_renderer() -> None:
+    """An Imagen model cannot serve `:generateContent`, so it must not reach the directed renderer."""
+    renderer = get_creative_renderer(
+        Settings(
+            env="local",
+            ai_provider="vertex",
+            gcp_project="test-project",
+            vertex_ai_image_model="imagen-4.0-generate-001",
+        )
+    )
+
+    assert isinstance(renderer, VertexImageRenderer)
+    assert renderer.name == "vertex-imagen"

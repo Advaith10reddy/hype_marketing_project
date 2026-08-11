@@ -164,6 +164,7 @@ class GenerationContext:
     default_hashtags: list[str] = field(default_factory=list)
     store_name: str = ""
     store_city: str | None = None
+    store_state: str | None = None
     #: Free-text brief from prompt-a-campaign. Operator-supplied, so trusted more than scraped data —
     #: but still placed in the data block, because it is not our text.
     operator_brief: str | None = None
@@ -252,7 +253,11 @@ def build_user_content(context: GenerationContext) -> str:
     """The untrusted half. Every field the store or a third party controls lives inside the fence."""
     data: dict[str, Any] = {
         "target_date": context.target_date.isoformat(),
-        "store": {"name": context.store_name, "city": context.store_city},
+        "store": {
+            "name": context.store_name,
+            "city": context.store_city,
+            "state": context.store_state,
+        },
         "theme_of_the_day": context.theme_label,
         "upcoming_holidays": context.holiday_names,
         "nearby_events": context.event_titles,

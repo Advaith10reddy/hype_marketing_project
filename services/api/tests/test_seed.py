@@ -6,7 +6,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Organization, OrgSettings, User, UserRole
-from app.seeds.seed import seed
+from app.seeds.seed import (
+    DEFAULT_ORG_CITY,
+    DEFAULT_ORG_NAME,
+    DEFAULT_ORG_STATE,
+    DEFAULT_ORG_TIMEZONE,
+    seed,
+)
 
 SEED_ARGS = {
     "org_name": "Demo Liquor & Wine",
@@ -63,6 +69,31 @@ async def test_seed_is_idempotent(session: AsyncSession) -> None:
     for model in (Organization, OrgSettings, User):
         count = (await session.execute(select(func.count()).select_from(model))).scalar_one()
         assert count == 1
+
+
+async def test_default_seed_migrates_the_legacy_demo_store_identity(
+    session: AsyncSession,
+) -> None:
+    await seed(session, **SEED_ARGS)  # type: ignore[arg-type]
+
+    await seed(
+        session,
+        **{
+            **SEED_ARGS,
+            "org_name": DEFAULT_ORG_NAME,
+            "timezone": DEFAULT_ORG_TIMEZONE,
+            "city": DEFAULT_ORG_CITY,
+            "state": DEFAULT_ORG_STATE,
+        },
+    )  # type: ignore[arg-type]
+
+    org = (await session.execute(select(Organization))).scalar_one()
+    assert org.name == "Westford Wines and Spirits"
+    assert (org.city, org.state, org.timezone) == (
+        "Westford",
+        "MA",
+        "America/New_York",
+    )
 
 
 async def test_reseeding_does_not_overwrite_client_edits(session: AsyncSession) -> None:

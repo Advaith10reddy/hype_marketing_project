@@ -25,8 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import AIProvider, Settings
 from app.modules.generation.creative_direction import (
     CreativeDirection,
+    archetype_uses_serif,
     creative_director_prompt,
     fallback_direction,
+    theme_signals,
 )
 from app.modules.integrations.google_media import GoogleMediaClient
 from app.modules.integrations.openai_media import get_openai_media_client
@@ -115,30 +117,55 @@ class OpenAISocialRenderer(CreativeRenderer):
         post_type = str(request.extra.get("post_type") or "single_image")
         recent = request.extra.get("recent_creatives")
         recent_creatives = recent if isinstance(recent, list) else []
-        holidays = request.extra.get("holiday_names") or []
-        holiday = _first_string(holidays)
+        holidays = [str(value) for value in (request.extra.get("holiday_names") or [])]
+        category = str(request.extra.get("category") or "spirits")
+        product_facts = _verified_product_facts(request, category)
+        event_badge = _poster_event_badge(request)
+        poster_offer = _price_tag_text(request.price)
+        store_location = _poster_store_location(request)
+        # Occasion first, bottle second: with nothing on the calendar the pack's own colours and
+        # category choose the concept, which is what stops a quiet week looking identical.
+        signals = theme_signals(holidays=holidays, theme=request.theme_label, palette=palette)
         direction = fallback_direction(
-            category=str(request.extra.get("category") or "spirits"),
+            category=category,
             product_name=request.product_name,
-            holiday=holiday,
-            theme=request.theme_label,
+            signals=signals,
             palette=palette,
             post_type=post_type,
             target_date=str(request.extra.get("target_date") or ""),
             recent_creatives=recent_creatives,
+            poster_offer=poster_offer,
+            product_facts=product_facts,
+            event_badge=event_badge,
+            store_location=store_location,
+            compliance_line=request.disclaimer,
         )
         used_fallback = False
         director_data = {
             "product_name": _safe_prompt_label(request.product_name),
-            "category": _safe_prompt_label(str(request.extra.get("category") or "spirits")),
+            "category": _safe_prompt_label(category),
             "subcategory": _safe_prompt_label(str(request.extra.get("subcategory") or "")),
             "brand": _safe_prompt_label(str(request.extra.get("brand") or "")),
+            "region": _safe_prompt_label(str(request.extra.get("region") or "")),
             "visible_product_palette": palette,
             "holiday_names": [_safe_prompt_label(str(value)) for value in holidays[:3]],
+            "event_titles": [
+                _safe_prompt_label(str(value))
+                for value in (request.extra.get("event_titles") or [])[:3]
+            ],
             "theme": _safe_prompt_label(request.theme_label or ""),
+            "theme_signals": signals.as_dict(),
             "campaign_goal": _safe_prompt_label(str(request.extra.get("campaign_goal") or "auto")),
+            "engagement_type": _safe_prompt_label(
+                str(request.extra.get("engagement_type") or "none")
+            ),
             "caption_hook": _safe_prompt_label(request.headline or ""),
             "call_to_action": _safe_prompt_label(request.cta or ""),
+            "store_name": _safe_prompt_label(request.store_name or "Westford Wines and Spirits"),
+            "store_location": store_location,
+            "poster_offer": poster_offer,
+            "verified_product_facts": product_facts,
+            "compliance_line": _safe_prompt_label(request.disclaimer),
             "post_type": post_type,
             "target_date": str(request.extra.get("target_date") or ""),
             "recent_creatives": recent_creatives[:8],
@@ -150,6 +177,15 @@ class OpenAISocialRenderer(CreativeRenderer):
                 image_content_type=request.product_image_content_type or "image/png",
             )
             planned_direction = CreativeDirection.model_validate(planned)
+            planned_direction = _ground_poster_copy(
+                planned_direction,
+                fallback=direction,
+                event_badge=event_badge,
+                poster_offer=poster_offer,
+                product_facts=product_facts,
+                store_location=store_location,
+                compliance_line=request.disclaimer,
+            )
             recent_archetypes = {
                 str(item.get("archetype"))
                 for item in recent_creatives[:3]
@@ -171,8 +207,8 @@ class OpenAISocialRenderer(CreativeRenderer):
         output: list[RenderedCreative] = []
         for index in range(slide_count):
             size = _format_size(post_type)
-            reference, mask, exact_overlay = await anyio.to_thread.run_sync(
-                _build_product_reference,
+            exact_overlay = await anyio.to_thread.run_sync(
+                _build_product_overlay,
                 request.product_image_bytes,
                 direction,
                 size,
@@ -180,23 +216,14 @@ class OpenAISocialRenderer(CreativeRenderer):
                 slide_count,
             )
             beat = _slide_beat(index, slide_count)
-            prompt = _openai_scene_prompt(request, direction, beat)
-            generation_mode = "masked_reference_edit"
-            try:
-                generated = await self._client.edit_image(
-                    prompt,
-                    image_bytes=reference,
-                    image_content_type="image/png",
-                    mask_bytes=mask,
-                    size=f"{size[0]}x{size[1]}",
-                )
-            except Exception as exc:
-                generation_mode = "background_fallback"
-                logger.warning("reference_edit_fallback", extra={"reason": str(exc)[:200]})
-                generated = await self._client.generate_image(
-                    _openai_fallback_background_prompt(request, direction, beat),
-                    size=f"{size[0]}x{size[1]}",
-                )
+            # The scene model never receives bottle pixels. It creates an empty advertising set and
+            # the exact local cutout is composited once afterwards. This prevents a model-rendered
+            # second bottle from sitting underneath or beside the real product.
+            generated = await self._client.generate_image(
+                _background_scene_prompt(request, direction, beat),
+                size=f"{size[0]}x{size[1]}",
+            )
+            generation_mode = "background_generation_exact_overlay"
 
             image_bytes, width, height, layout_meta = await anyio.to_thread.run_sync(
                 _compose_directed_social_post,
@@ -222,6 +249,7 @@ class OpenAISocialRenderer(CreativeRenderer):
                         "generation_mode": generation_mode,
                         "director_fallback": used_fallback,
                         "product_palette": palette,
+                        "theme_signals": signals.as_dict(),
                         "layout": layout_meta,
                     },
                 )
@@ -299,7 +327,7 @@ class VertexImageRenderer(CreativeRenderer):
             "instances": [{"prompt": prompt}],
             "parameters": {
                 "sampleCount": 1,
-                "aspectRatio": request.extra.get("aspect_ratio", "1:1"),
+                "aspectRatio": _request_aspect_ratio(request),
                 "safetyFilterLevel": "block_some",
                 "personGeneration": "dont_allow",
             },
@@ -344,7 +372,7 @@ class VertexImageRenderer(CreativeRenderer):
             "generationConfig": {
                 "candidateCount": 1,
                 "responseModalities": ["TEXT", "IMAGE"],
-                "imageConfig": {"aspectRatio": request.extra.get("aspect_ratio", "1:1")},
+                "imageConfig": {"aspectRatio": _request_aspect_ratio(request)},
             },
         }
         if self._client is not None:
@@ -412,8 +440,143 @@ def _gemini_image_prompt(request: RenderRequest) -> str:
     )
 
 
+def _is_imagen_model(model: str) -> bool:
+    """Imagen publishes on `:predict`; Gemini image models publish on `:generateContent`."""
+    return model.strip().lower().startswith("imagen")
+
+
+def _request_aspect_ratio(request: RenderRequest) -> str:
+    """Honour an explicit ratio, else match the format the directed renderer would have used."""
+    explicit = str(request.extra.get("aspect_ratio") or "").strip()
+    if explicit:
+        return explicit
+    return "9:16" if str(request.extra.get("post_type") or "") == "story" else "4:5"
+
+
 def _safe_prompt_label(value: str) -> str:
     return " ".join(value.replace("<", " ").replace(">", " ").split())[:120]
+
+
+def _verified_product_facts(request: RenderRequest, category: str) -> list[str]:
+    """Return only catalog-backed fact strings; never derive claims from the pack image or name."""
+    raw_facts = request.extra.get("verified_product_facts")
+    if isinstance(raw_facts, list):
+        has_verified_facts = True
+        facts = [_safe_prompt_label(str(value)) for value in raw_facts if str(value).strip()]
+    else:
+        has_verified_facts = False
+        facts = []
+    if not has_verified_facts:
+        subcategory = _safe_prompt_label(str(request.extra.get("subcategory") or ""))
+        facts.append((subcategory or category.replace("_", " ")).title())
+        region = _safe_prompt_label(str(request.extra.get("region") or ""))
+        if region:
+            facts.append(f"Region: {region}")
+        specifications: list[str] = []
+        abv = _safe_prompt_label(str(request.extra.get("abv") or ""))
+        if abv:
+            specifications.append(f"{abv.rstrip('%')}% ABV")
+        size_ml = _safe_prompt_label(str(request.extra.get("size_ml") or ""))
+        if size_ml:
+            specifications.append(f"{size_ml} ML")
+        if specifications:
+            facts.append(" • ".join(specifications))
+
+    unique: list[str] = []
+    seen: set[str] = set()
+    for fact in facts:
+        normalized = fact.casefold()
+        if fact and normalized not in seen:
+            unique.append(fact[:120])
+            seen.add(normalized)
+    return unique[:8]
+
+
+def _poster_event_badge(request: RenderRequest) -> str:
+    """Resolve a truthful Tier 1 badge from the active calendar or engagement mechanic."""
+    holidays = request.extra.get("holiday_names")
+    events = request.extra.get("event_titles")
+    candidates = [
+        *(holidays if isinstance(holidays, list) else []),
+        *(events if isinstance(events, list) else []),
+    ]
+    source = next((str(value) for value in candidates if str(value).strip()), "")
+    if not source and request.theme_label:
+        source = request.theme_label.split("(", 1)[0].strip()
+    if not source and str(request.extra.get("engagement_type") or "") == "guess_price":
+        source = "Bottle Challenge"
+    source = _safe_prompt_label(source or "Bottle Spotlight")
+    if len(source.split()) == 1:
+        source = f"{source} Special"
+    return _short_poster_copy(
+        source,
+        max_words=4,
+        max_chars=32,
+        fallback="Bottle Spotlight",
+    ).upper()
+
+
+def _poster_store_location(request: RenderRequest) -> str:
+    explicit = _safe_prompt_label(str(request.extra.get("store_location") or ""))
+    if explicit:
+        return explicit
+    city = _safe_prompt_label(str(request.extra.get("store_city") or "Westford"))
+    state = _safe_prompt_label(str(request.extra.get("store_state") or "Massachusetts"))
+    if state.upper() == "MA":
+        state = "Massachusetts"
+    return f"{city}, {state}"
+
+
+def _ground_poster_copy(
+    direction: CreativeDirection,
+    *,
+    fallback: CreativeDirection,
+    event_badge: str,
+    poster_offer: str,
+    product_facts: list[str],
+    store_location: str,
+    compliance_line: str,
+) -> CreativeDirection:
+    """Keep creative phrasing, but replace every factual tier with trusted request data."""
+    allowed_facts = {fact.casefold(): fact for fact in product_facts}
+    selected_facts: list[str] = []
+    for candidate in direction.poster_copy.tier_4_product_details:
+        matched = allowed_facts.get(_safe_prompt_label(candidate).casefold())
+        if matched and matched not in selected_facts:
+            selected_facts.append(matched)
+    if not selected_facts:
+        selected_facts = fallback.poster_copy.tier_4_product_details
+
+    headline = _short_poster_copy(
+        direction.poster_copy.tier_2_creative_headline,
+        max_words=7,
+        max_chars=52,
+        fallback=fallback.poster_copy.tier_2_creative_headline,
+    )
+    if not 3 <= len(headline.split()) <= 7:
+        headline = fallback.poster_copy.tier_2_creative_headline
+
+    cta = _short_poster_copy(
+        direction.poster_copy.tier_5_cta,
+        max_words=5,
+        max_chars=40,
+        fallback=fallback.poster_copy.tier_5_cta,
+    )
+    if not 2 <= len(cta.split()) <= 5:
+        cta = fallback.poster_copy.tier_5_cta
+
+    grounded = direction.poster_copy.model_copy(
+        update={
+            "tier_1_event_badge": event_badge,
+            "tier_2_creative_headline": headline,
+            "tier_3_offer": poster_offer,
+            "tier_4_product_details": selected_facts[:2],
+            "tier_5_cta": cta,
+            "tier_5_store_location": store_location,
+            "tier_5_compliance": compliance_line,
+        }
+    )
+    return direction.model_copy(update={"poster_copy": grounded})
 
 
 def _format_size(post_type: str) -> tuple[int, int]:
@@ -438,7 +601,12 @@ def _extract_product_palette(cutout_bytes: bytes) -> list[str]:
         had_alpha = "A" in opened.getbands()
         image = opened.convert("RGBA")
     if not had_alpha:
-        for point in ((0, 0), (image.width - 1, 0), (0, image.height - 1), (image.width - 1, image.height - 1)):
+        for point in (
+            (0, 0),
+            (image.width - 1, 0),
+            (0, image.height - 1),
+            (image.width - 1, image.height - 1),
+        ):
             ImageDraw.floodfill(image, point, (255, 255, 255, 0), thresh=28)
     image.thumbnail((180, 180))
     visible_pixels: list[tuple[int, int, int]] = []
@@ -453,8 +621,7 @@ def _extract_product_palette(cutout_bytes: bytes) -> list[str]:
     if not visible_pixels:
         return ["#D6A84B", "#151A22", "#F5EFE3"]
     color_counts = Counter(
-        tuple(min(255, (channel // 24) * 24 + 12) for channel in pixel)
-        for pixel in visible_pixels
+        tuple(min(255, (channel // 24) * 24 + 12) for channel in pixel) for pixel in visible_pixels
     )
     palette: list[str] = []
     for (red, green, blue), _ in color_counts.most_common(12):
@@ -488,15 +655,15 @@ def _prepare_cutout(cutout_bytes: bytes) -> Any:
     return cutout.crop(bounds)
 
 
-def _build_product_reference(
+def _build_product_overlay(
     cutout_bytes: bytes,
     direction: CreativeDirection,
     size: tuple[int, int],
     slide_index: int,
     slide_count: int,
-) -> tuple[bytes, bytes, bytes]:
-    """Position the exact cutout and protect it with an edit mask."""
-    from PIL import Image, ImageFilter
+) -> bytes:
+    """Position the exact cutout for one final compositor pass."""
+    from PIL import Image
 
     width, height = size
     cutout = _prepare_cutout(cutout_bytes)
@@ -532,58 +699,30 @@ def _build_product_reference(
     y = height - cutout.height - int(height * (0.055 if slide_index != 1 else 0.025))
     x, y = max(0, x), max(0, y)
 
-    base = _hex_rgba(_darkest_color(direction.palette))
-    reference = Image.new("RGBA", size, base)
     overlay = Image.new("RGBA", size, (0, 0, 0, 0))
-    shadow_mask = cutout.getchannel("A").filter(ImageFilter.GaussianBlur(max(9, width // 48)))
-    shadow_mask = shadow_mask.point(lambda value: round(value * 0.35))
-    shadow = Image.new("RGBA", cutout.size, (0, 0, 0, 0))
-    shadow.putalpha(shadow_mask)
-    overlay.alpha_composite(shadow, (x + width // 70, y + height // 100))
     overlay.alpha_composite(cutout, (x, y))
-    reference = Image.alpha_composite(reference, overlay)
-
-    # Transparent mask pixels may be edited; opaque bottle pixels are protected.
-    mask = Image.new("RGBA", size, (0, 0, 0, 0))
-    protected = Image.new("RGBA", cutout.size, (255, 255, 255, 0))
-    protected.putalpha(cutout.getchannel("A"))
-    mask.alpha_composite(protected, (x, y))
-
-    return _png_bytes(reference), _png_bytes(mask), _png_bytes(overlay)
+    return _png_bytes(overlay)
 
 
-def _openai_scene_prompt(
+def _background_scene_prompt(
     request: RenderRequest, direction: CreativeDirection, beat: str
 ) -> str:
     props = ", ".join(_safe_prompt_label(value) for value in direction.props)
-    avoid = ", ".join(_safe_prompt_label(value) for value in direction.avoid)
+    placement = direction.bottle_placement
+    if placement == "center":
+        placement = "right"
     return (
-        "Use the attached layout reference as the locked composition for a high-end social media "
-        "advertisement. The existing bottle is protected: preserve its exact position, proportions, "
-        "silhouette, cap, label, colors, and every package detail. Build the editable environment "
-        "naturally around it and create realistic contact, rim, and reflected light without covering "
-        f"the product. Campaign concept: {direction.concept_title}. Slide beat: {beat}. Visual story: "
-        f"{direction.visual_story} Mood: {direction.mood}. Environment: {direction.environment}. "
-        f"Props: {props}. Lighting: {direction.lighting}. Camera: {direction.camera}. Composition: "
-        f"{direction.composition}. Occasion treatment: {direction.holiday_connection} Category cue: "
-        f"{direction.category_connection} Palette: {', '.join(direction.palette)}. Leave intentional "
-        f"negative space near the {direction.copy_position} for copy added later. Photorealistic "
-        "commercial art direction with dimensional depth and a distinctive campaign idea. Do not add "
-        "another bottle, package, drinking glass, person, hand, face, readable text, logo, watermark, "
-        f"or generated label. Avoid: {avoid}. Adult, tasteful licensed-retailer context."
-    )
-
-
-def _openai_fallback_background_prompt(
-    request: RenderRequest, direction: CreativeDirection, beat: str
-) -> str:
-    return (
-        f"Create a distinctive photorealistic commercial advertising BACKGROUND. Concept: "
-        f"{direction.concept_title}. Slide beat: {beat}. Story: {direction.visual_story}. Environment: "
-        f"{direction.environment}. Lighting: {direction.lighting}. Mood: {direction.mood}. Palette: "
-        f"{', '.join(direction.palette)}. Occasion: {direction.holiday_connection}. Leave negative "
-        f"space near the {direction.copy_position}. Background only: no bottle, package, product, "
-        "glass, person, hand, readable text, logo, label, or watermark."
+        "Create an EMPTY, production-ready social advertising set with the bold art direction of a "
+        "premium editorial poster. This is the environment layer only; a real product cutout and crisp "
+        "typography will be added later. "
+        f"Concept: {direction.concept_title}. Slide beat: {beat}. Story: {direction.visual_story}. "
+        f"Environment: {direction.environment}. Props: {props}. Lighting: {direction.lighting}. Mood: "
+        f"{direction.mood}. Camera: {direction.camera}. Composition: {direction.composition}. Palette: "
+        f"{', '.join(direction.palette)}. Occasion: {direction.holiday_connection}. Reserve a clean, "
+        f"unoccupied product stage on the {placement} and intentional negative space near the "
+        f"{direction.copy_position}. Use depth, atmosphere, framing, graphic shapes, or print-inspired "
+        "texture like a sophisticated social poster. Absolutely no bottle, package, can, product, "
+        "drinking glass, person, hand, face, readable text, logo, label, price tag, or watermark."
     )
 
 
@@ -596,7 +735,7 @@ def _compose_directed_social_post(
     slide_count: int,
     size: tuple[int, int],
 ) -> tuple[bytes, int, int, dict[str, Any]]:
-    """Restore the exact product and add format-native, crisp copy."""
+    """Build a framed editorial poster, then place the exact product once at the end."""
     from PIL import Image, ImageDraw
 
     width, height = size
@@ -607,59 +746,217 @@ def _compose_directed_social_post(
     bottle_bounds = exact_overlay.getchannel("A").getbbox()
     if bottle_bounds is None:
         raise ValueError("The positioned bottle overlay contains no visible pixels")
-    canvas = Image.alpha_composite(canvas, exact_overlay)
 
     preferred_position = direction.copy_position
     if slide_count > 1 and slide_index == 2:
         preferred_position = "right" if preferred_position == "left" else "left"
     layout = _resolve_copy_layout(size, preferred_position, bottle_bounds)
-    canvas = Image.alpha_composite(canvas, _copy_legibility_panel(size, layout))
-    # Re-overlay after the panel too: generated pixels and readability gradients never obscure label.
-    canvas = Image.alpha_composite(canvas, exact_overlay)
+    canvas = _apply_copy_contrast_gradient(canvas, layout)
     draw = ImageDraw.Draw(canvas)
     margin = int(width * 0.065)
     accent = _hex_rgba(_best_accent(direction.palette))
     white = (250, 248, 242, 255)
     muted = (222, 224, 226, 255)
     dark = (14, 17, 22, 255)
-
-    store_font = _load_font(max(15, width // 52), bold=True)
-    kicker_font = _load_font(max(16, width // 48), bold=True)
-    product_font = _load_font(max(20, width // 36), bold=False)
-    small_font = _load_font(max(13, width // 66), bold=False)
-    price_font = _load_font(max(27, width // 29), bold=True)
+    shadow = (8, 10, 14, 230)
+    frame_bounds = _draw_editorial_frame(draw, size, accent)
 
     x, y, copy_width = layout.x, layout.y, layout.width
     align = layout.align
     text_anchor = "ma" if align == "center" else None
 
     store_name = _short_poster_copy(
-        request.store_name or "THE BOTTLE SHOP",
+        request.store_name or "Westford Wines and Spirits",
         max_words=4,
-        max_chars=30,
-        fallback="THE BOTTLE SHOP",
+        max_chars=32,
+        fallback="Westford Wines and Spirits",
     ).upper()
-    draw.text((x, y), store_name, font=store_font, fill=muted, anchor=text_anchor)
-    y += int(height * 0.045)
+    store_location = direction.poster_copy.tier_5_store_location.upper()
     kicker = _short_poster_copy(
         direction.poster_kicker,
-        max_words=3,
-        max_chars=24,
-        fallback="FEATURED POUR",
+        max_words=4,
+        max_chars=32,
+        fallback="BOTTLE SPOTLIGHT",
     ).upper()
-    draw.text((x, y), kicker, font=kicker_font, fill=accent, anchor=text_anchor)
-    y += int(height * 0.04)
-
     headline = _slide_headline(request, direction, slide_index, slide_count)
+    product_name = _short_poster_copy(
+        request.product_name,
+        max_words=5,
+        max_chars=42,
+        fallback="Featured Bottle",
+    )
+    cta = _short_poster_copy(
+        direction.poster_cta,
+        max_words=5,
+        max_chars=40,
+        fallback="Find It In Store",
+    )
+    details_text = " • ".join(direction.poster_copy.tier_4_product_details)
+
+    store_font = _fit_bold_font(
+        draw,
+        store_name,
+        copy_width,
+        starting_size=max(28, width // 36),
+        minimum_size=24,
+    )
+    kicker_font = _fit_bold_font(
+        draw,
+        kicker,
+        copy_width,
+        starting_size=max(28, width // 34),
+        minimum_size=24,
+    )
+    product_font = _fit_multiline_plain_font(
+        draw,
+        product_name,
+        copy_width,
+        starting_size=max(34, width // 26),
+        minimum_size=24,
+        max_lines=2,
+    )
+    product_lines = _poster_lines(draw, product_name, product_font, copy_width, max_lines=2)
+    detail_font = _fit_multiline_plain_font(
+        draw,
+        details_text,
+        copy_width,
+        starting_size=max(26, width // 34),
+        minimum_size=22,
+        max_lines=3,
+    )
+    detail_lines = (
+        _poster_lines(draw, details_text, detail_font, copy_width, max_lines=3)
+        if details_text
+        else []
+    )
+    cta_font = _fit_multiline_plain_font(
+        draw,
+        cta,
+        copy_width,
+        starting_size=max(34, width // 28),
+        minimum_size=26,
+        max_lines=2,
+    )
+    cta_lines = _poster_lines(draw, cta, cta_font, copy_width, max_lines=2)
+    small_font = _load_font(max(20, width // 54), bold=False)
+
+    # Reserve the lower copy column for the mandatory price tag and the compliance line. This keeps
+    # the tag present even when a model returns unusually long hook copy.
+    disclaimer_x, disclaimer_width = _disclaimer_column(size, bottle_bounds)
+    disclaimer_lines = _wrap_all_text(draw, request.disclaimer, small_font, disclaimer_width)
+    disclaimer_line_height = _font_line_height(draw, small_font)
+    location_font = _fit_bold_font(
+        draw,
+        store_location,
+        disclaimer_width,
+        starting_size=max(22, width // 46),
+        minimum_size=20,
+    )
+    location_lines = _poster_lines(
+        draw,
+        store_location,
+        location_font,
+        disclaimer_width,
+        max_lines=2,
+    )
+    location_line_height = _font_line_height(draw, location_font)
+    disclaimer_y = height - margin - disclaimer_line_height * len(disclaimer_lines)
+    footer_gap = int(height * 0.006)
+    location_y = disclaimer_y - footer_gap - location_line_height * len(location_lines)
+    disclaimer_bounds = (
+        disclaimer_x,
+        location_y,
+        disclaimer_x + disclaimer_width,
+        height - margin,
+    )
+    store_location_bounds = (
+        disclaimer_x,
+        location_y,
+        disclaimer_x + disclaimer_width,
+        disclaimer_y - footer_gap,
+    )
+
+    price = _price_tag_text(request.price)
+    tag_padding_x = max(16, width // 45)
+    tag_padding_y = max(10, height // 150)
+    tag_notch = max(14, width // 42)
+    price_font = _fit_bold_font(
+        draw,
+        price,
+        max(80, copy_width - tag_padding_x * 2 - tag_notch),
+        starting_size=max(48, width // 20),
+        minimum_size=26,
+    )
+    price_box = draw.textbbox((0, 0), price, font=price_font)
+    if price == "GUESS THE PRICE":
+        label = "COMMENT YOUR GUESS"
+    elif price == "PRICE IN STORE":
+        label = "ASK IN STORE"
+    else:
+        label = "SHOP PRICE"
+    label_box = draw.textbbox((0, 0), label, font=small_font)
+    tag_width = int(
+        min(
+            copy_width,
+            max(price_box[2] - price_box[0], label_box[2] - label_box[0])
+            + tag_padding_x * 2
+            + tag_notch,
+        )
+    )
+    tag_height = int(
+        (label_box[3] - label_box[1]) + (price_box[3] - price_box[1]) + tag_padding_y * 3
+    )
+    tag_x = int(x if align == "left" else (width - tag_width) // 2)
+    tag_bottom_limit = min(layout.bottom, location_y - int(height * 0.018))
+    tag_y = int(max(layout.y, tag_bottom_limit - tag_height))
+    price_tag_bounds = (tag_x, tag_y, tag_x + tag_width, tag_y + tag_height)
+    content_bottom = tag_y - int(height * 0.018)
+
+    draw.text(
+        (x, y),
+        store_name,
+        font=store_font,
+        fill=white,
+        stroke_width=max(2, width // 430),
+        stroke_fill=shadow,
+        anchor=text_anchor,
+    )
+    y += _font_line_height(draw, store_font) + int(height * 0.012)
+    rule_width = min(copy_width, int(width * 0.16))
+    rule_x = x - rule_width // 2 if align == "center" else x
+    draw.line((rule_x, y, rule_x + rule_width, y), fill=accent, width=max(3, width // 260))
+    y += int(height * 0.014)
+    draw.text(
+        (x, y),
+        kicker,
+        font=kicker_font,
+        fill=accent,
+        stroke_width=max(2, width // 430),
+        stroke_fill=shadow,
+        anchor=text_anchor,
+    )
+    y += _font_line_height(draw, kicker_font) + int(height * 0.022)
+
+    supporting_reserve = int(height * 0.018)
+    if slide_count == 1 or slide_index != 1:
+        supporting_reserve += _font_line_height(draw, product_font) * len(product_lines)
+        supporting_reserve += _font_line_height(draw, detail_font) * len(detail_lines)
+        if detail_lines:
+            supporting_reserve += int(height * 0.008)
+    if slide_count == 1:
+        supporting_reserve += _font_line_height(draw, cta_font) * len(cta_lines)
+    headline_height = max(int(height * 0.09), content_bottom - y - supporting_reserve)
     headline_font = _fit_display_font(
         draw,
         headline,
         copy_width,
         archetype=direction.archetype,
-        starting_size=max(42, width // 16),
+        starting_size=max(88, width // 10),
+        max_lines=3,
+        max_height=headline_height,
     )
-    lines = _poster_lines(draw, headline, headline_font, copy_width, max_lines=2)
-    line_height = _font_line_height(draw, headline_font)
+    lines = _poster_lines(draw, headline, headline_font, copy_width, max_lines=3)
+    line_height = _font_line_height(draw, headline_font, spacing=1.06)
     for line in lines:
         text_x = x if align == "left" else width // 2
         draw.text(
@@ -667,96 +964,109 @@ def _compose_directed_social_post(
             line,
             font=headline_font,
             fill=white,
-            stroke_width=1,
+            stroke_width=max(4, width // 250),
+            stroke_fill=shadow,
             anchor=text_anchor,
         )
         y += line_height
     y += int(height * 0.018)
 
     if slide_count == 1 or slide_index != 1:
-        product_name = _short_poster_copy(
-            request.product_name,
-            max_words=5,
-            max_chars=42,
-            fallback="Featured Bottle",
-        )
-        product_lines = _poster_lines(
-            draw, product_name, product_font, copy_width, max_lines=2
-        )
         product_height = _font_line_height(draw, product_font) * len(product_lines)
-        if y + product_height <= layout.bottom:
+        if y + product_height <= content_bottom:
             for line in product_lines:
                 text_x = x if align == "left" else width // 2
                 draw.text(
-                    (text_x, y), line, font=product_font, fill=muted, anchor=text_anchor
+                    (text_x, y),
+                    line,
+                    font=product_font,
+                    fill=muted,
+                    stroke_width=max(2, width // 430),
+                    stroke_fill=shadow,
+                    anchor=text_anchor,
                 )
                 y += _font_line_height(draw, product_font)
+            if detail_lines:
+                y += int(height * 0.008)
 
-    if request.price and slide_index != 1:
-        price = request.price if request.price.startswith("$") else f"${request.price}"
-        box = draw.textbbox((0, 0), price, font=price_font)
-        padding_x, padding_y = width // 45, height // 120
-        box_width = box[2] - box[0] + padding_x * 2
-        box_height = box[3] - box[1] + padding_y * 2
-        box_x = x if align == "left" else (width - box_width) // 2
-        box_y = y + int(height * 0.02)
-        if box_y + box_height <= layout.bottom:
-            draw.rounded_rectangle(
-                (box_x, box_y, box_x + box_width, box_y + box_height),
-                radius=max(8, height // 90),
-                fill=accent,
-            )
-            draw.text(
-                (box_x + padding_x, box_y + padding_y - box[1]),
-                price,
-                font=price_font,
-                fill=dark,
-            )
-            y = int(box_y + box_height + int(height * 0.018))
+        detail_height = _font_line_height(draw, detail_font) * len(detail_lines)
+        if detail_lines and y + detail_height <= content_bottom:
+            for line in detail_lines:
+                text_x = x if align == "left" else width // 2
+                draw.text(
+                    (text_x, y),
+                    line,
+                    font=detail_font,
+                    fill=accent,
+                    stroke_width=max(2, width // 430),
+                    stroke_fill=shadow,
+                    anchor=text_anchor,
+                )
+                y += _font_line_height(draw, detail_font)
 
     if slide_count == 1:
-        cta = _short_poster_copy(
-            direction.poster_cta,
-            max_words=4,
-            max_chars=28,
-            fallback="Find It In Store",
-        )
-        cta_font = _fit_plain_font(
-            draw,
-            cta,
-            copy_width,
-            starting_size=max(20, width // 36),
-        )
-        cta_lines = [cta]
-        cta_height = _font_line_height(draw, cta_font)
-        if y + cta_height <= layout.bottom:
+        cta_height = _font_line_height(draw, cta_font) * len(cta_lines)
+        if y + cta_height <= content_bottom:
             for line in cta_lines:
                 text_x = x if align == "left" else width // 2
                 draw.text(
-                    (text_x, y), line, font=cta_font, fill=white, anchor=text_anchor
+                    (text_x, y),
+                    line,
+                    font=cta_font,
+                    fill=white,
+                    stroke_width=max(2, width // 430),
+                    stroke_fill=shadow,
+                    anchor=text_anchor,
                 )
                 y += _font_line_height(draw, cta_font)
 
-    disclaimer_x, disclaimer_width = _disclaimer_column(size, bottle_bounds)
-    disclaimer_lines = _wrap_all_text(draw, request.disclaimer, small_font, disclaimer_width)
-    disclaimer_line_height = _font_line_height(draw, small_font)
-    disclaimer_y = height - margin - disclaimer_line_height * len(disclaimer_lines)
-    disclaimer_bounds = (
-        disclaimer_x - 8,
-        disclaimer_y - 5,
-        disclaimer_x + disclaimer_width + 8,
-        height - margin + 4,
+    _draw_price_tag(
+        draw,
+        price_tag_bounds,
+        label=label,
+        value=price,
+        label_font=small_font,
+        value_font=price_font,
+        accent=accent,
+        dark=dark,
+        notch=tag_notch,
+        padding_x=tag_padding_x,
+        padding_y=tag_padding_y,
     )
-    draw.rounded_rectangle(disclaimer_bounds, radius=6, fill=(8, 10, 14, 155))
+    for line in location_lines:
+        draw.text(
+            (disclaimer_x, location_y),
+            line,
+            font=location_font,
+            fill=white,
+            stroke_width=2,
+            stroke_fill=shadow,
+        )
+        location_y += location_line_height
     for line in disclaimer_lines:
-        draw.text((disclaimer_x, disclaimer_y), line, font=small_font, fill=muted)
+        draw.text(
+            (disclaimer_x, disclaimer_y),
+            line,
+            font=small_font,
+            fill=white,
+            stroke_width=2,
+            stroke_fill=shadow,
+        )
         disclaimer_y += disclaimer_line_height
     if slide_count > 1:
         marker = f"{slide_index + 1}/{slide_count}"
         marker_width = draw.textbbox((0, 0), marker, font=small_font)[2]
-        draw.text((width - margin - marker_width, margin), marker, font=small_font, fill=muted)
+        draw.text(
+            (width - margin - marker_width, margin),
+            marker,
+            font=small_font,
+            fill=white,
+            stroke_width=1,
+            stroke_fill=shadow,
+        )
 
-    # Absolute final safeguard: no deterministic copy can ever be visible over the bottle or label.
+    # The product is composited exactly once. It sits over the frame, like the supplied campaign
+    # references, and no background or deterministic text can alter the real label pixels.
     canvas = Image.alpha_composite(canvas, exact_overlay)
 
     output = BytesIO()
@@ -772,7 +1082,32 @@ def _compose_directed_social_post(
             "bottle_bounds": list(bottle_bounds),
             "disclaimer_bounds": list(disclaimer_bounds),
             "disclaimer_lines": disclaimer_lines,
+            "store_name": store_name,
+            "store_location_bounds": list(store_location_bounds),
+            "store_location_lines": location_lines,
+            "frame_bounds": list(frame_bounds),
+            "price_tag_bounds": list(price_tag_bounds),
+            "price_tag_label": label,
+            "price_tag_text": price,
             "poster_headline": headline,
+            "poster_copy_tiers": direction.poster_copy.model_dump(),
+            "contrast_treatment": "directional_gradient_with_keyline",
+            "font_pairing": (
+                "Georgia Bold + Segoe UI"
+                if archetype_uses_serif(direction.archetype)
+                else "Bahnschrift + Segoe UI"
+            ),
+            "font_sizes": {
+                "store": int(getattr(store_font, "size", 0)),
+                "kicker": int(getattr(kicker_font, "size", 0)),
+                "headline": int(getattr(headline_font, "size", 0)),
+                "product": int(getattr(product_font, "size", 0)),
+                "details": int(getattr(detail_font, "size", 0)),
+                "cta": int(getattr(cta_font, "size", 0)),
+                "price": int(getattr(price_font, "size", 0)),
+                "disclaimer": int(getattr(small_font, "size", 0)),
+                "location": int(getattr(location_font, "size", 0)),
+            },
         },
     )
 
@@ -800,12 +1135,8 @@ def _resolve_copy_layout(
     bottom_y = min(height - margin - 1, bottle_bounds[3] + gap)
     candidates = {
         "left": _CopyLayout("left", margin, margin, left_width, height - margin, "left"),
-        "right": _CopyLayout(
-            "right", right_x, margin, right_width, height - margin, "left"
-        ),
-        "top": _CopyLayout(
-            "top", width // 2, margin, width - margin * 2, top_bottom, "center"
-        ),
+        "right": _CopyLayout("right", right_x, margin, right_width, height - margin, "left"),
+        "top": _CopyLayout("top", width // 2, margin, width - margin * 2, top_bottom, "center"),
         "bottom": _CopyLayout(
             "bottom", width // 2, bottom_y, width - margin * 2, height - margin, "center"
         ),
@@ -817,6 +1148,14 @@ def _resolve_copy_layout(
         min_height = int(height * (0.34 if layout.position in {"left", "right"} else 0.22))
         return layout.width >= min_width and area_height >= min_height
 
+    # The exact compositor always resolves a centred product to one side. Prefer the full-height
+    # opposite column so mandatory price, facts, CTA, store location, and compliance are never dropped
+    # merely because the director suggested a shallow top or bottom copy zone.
+    bottle_center = (bottle_bounds[0] + bottle_bounds[2]) / 2
+    opposite_side = candidates["left" if bottle_center >= width / 2 else "right"]
+    if usable(opposite_side):
+        return opposite_side
+
     preferred_layout = candidates.get(preferred)
     if preferred_layout is not None and usable(preferred_layout):
         return preferred_layout
@@ -826,22 +1165,130 @@ def _resolve_copy_layout(
     return max(candidates.values(), key=lambda layout: layout.width * (layout.bottom - layout.y))
 
 
-def _copy_legibility_panel(size: tuple[int, int], layout: _CopyLayout) -> Any:
-    from PIL import Image, ImageDraw, ImageFilter
+def _apply_copy_contrast_gradient(canvas: Any, layout: _CopyLayout) -> Any:
+    """Shade the copy edge with a smooth fade, never a visible rectangular panel."""
+    from PIL import Image
 
+    width, height = canvas.size
+    peak_alpha = 168
+
+    def eased_alpha(distance: int, copy_extent: int, fade_extent: int) -> int:
+        if distance <= copy_extent:
+            progress = distance / max(1, copy_extent)
+            return round(peak_alpha - 48 * progress)
+        if distance >= fade_extent:
+            return 0
+        progress = (distance - copy_extent) / max(1, fade_extent - copy_extent)
+        fade = 1.0 - progress
+        return round((peak_alpha - 48) * fade * fade * (3.0 - 2.0 * fade))
+
+    if layout.position in {"left", "right"}:
+        copy_extent = layout.x + layout.width if layout.position == "left" else width - layout.x
+        fade_extent = min(width, copy_extent + int(width * 0.18))
+        values = [eased_alpha(index, copy_extent, fade_extent) for index in range(width)]
+        if layout.position == "right":
+            values.reverse()
+        strip = Image.new("L", (width, 1))
+        strip.putdata(values)
+        alpha = strip.resize((width, height), Image.Resampling.BILINEAR)
+    else:
+        copy_extent = layout.bottom if layout.position == "top" else height - layout.y
+        fade_extent = min(height, copy_extent + int(height * 0.14))
+        values = [eased_alpha(index, copy_extent, fade_extent) for index in range(height)]
+        if layout.position == "bottom":
+            values.reverse()
+        strip = Image.new("L", (1, height))
+        strip.putdata(values)
+        alpha = strip.resize((width, height), Image.Resampling.BILINEAR)
+
+    contrast = Image.new("RGBA", (width, height), (5, 8, 13, 0))
+    contrast.putalpha(alpha)
+    return Image.alpha_composite(canvas, contrast)
+
+
+def _draw_editorial_frame(
+    draw: Any, size: tuple[int, int], accent: tuple[int, int, int, int]
+) -> tuple[int, int, int, int]:
+    """Crisp, unfilled campaign frame inspired by print and premium-spirit advertising."""
     width, height = size
-    panel = Image.new("RGBA", size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(panel)
-    padding = int(width * 0.025)
-    left = layout.x - layout.width // 2 if layout.align == "center" else layout.x
-    box = (
-        max(0, left - padding),
-        max(0, layout.y - padding),
-        min(width, left + layout.width + padding),
-        min(height, layout.bottom + padding),
+    inset = int(width * 0.038)
+    bounds = (inset, inset, width - inset, height - inset)
+    line_width = max(3, width // 240)
+    draw.rectangle(
+        bounds,
+        outline=(250, 248, 242, 245),
+        width=line_width,
     )
-    draw.rectangle(box, fill=(7, 10, 16, 165))
-    return panel.filter(ImageFilter.GaussianBlur(max(12, width // 32)))
+    accent_length = int(width * 0.18)
+    draw.line(
+        (inset, inset, inset + accent_length, inset),
+        fill=accent,
+        width=line_width + 2,
+    )
+    draw.line(
+        (width - inset - accent_length, height - inset, width - inset, height - inset),
+        fill=accent,
+        width=line_width + 2,
+    )
+    return bounds
+
+
+def _price_tag_text(value: str | None) -> str:
+    """Normalize catalog prices without turning mechanic labels into malformed dollar values."""
+    normalized = " ".join(str(value or "PRICE IN STORE").split()).strip()
+    if normalized.startswith("$"):
+        return normalized
+    numeric = normalized.replace(",", "")
+    try:
+        float(numeric)
+    except ValueError:
+        return normalized.upper()
+    return f"${normalized}"
+
+
+def _draw_price_tag(
+    draw: Any,
+    bounds: tuple[int, int, int, int],
+    *,
+    label: str,
+    value: str,
+    label_font: Any,
+    value_font: Any,
+    accent: tuple[int, int, int, int],
+    dark: tuple[int, int, int, int],
+    notch: int,
+    padding_x: int,
+    padding_y: int,
+) -> None:
+    """Draw a visible merchandise tag rather than another translucent text panel."""
+    left, top, right, bottom = bounds
+    points = [
+        (left, top),
+        (right - notch, top),
+        (right, (top + bottom) // 2),
+        (right - notch, bottom),
+        (left, bottom),
+    ]
+    draw.polygon(points, fill=accent)
+    draw.line([*points, points[0]], fill=(250, 248, 242, 255), width=2, joint="curve")
+    hole_radius = max(3, notch // 6)
+    hole_x = right - max(hole_radius * 2, notch // 2)
+    hole_y = (top + bottom) // 2
+    draw.ellipse(
+        (
+            hole_x - hole_radius,
+            hole_y - hole_radius,
+            hole_x + hole_radius,
+            hole_y + hole_radius,
+        ),
+        fill=(250, 248, 242, 235),
+    )
+    label_box = draw.textbbox((0, 0), label, font=label_font)
+    label_y = top + padding_y - label_box[1]
+    draw.text((left + padding_x, label_y), label, font=label_font, fill=dark)
+    value_box = draw.textbbox((0, 0), value, font=value_font)
+    value_y = label_y + (label_box[3] - label_box[1]) + padding_y - value_box[1]
+    draw.text((left + padding_x, value_y), value, font=value_font, fill=dark)
 
 
 def _slide_headline(
@@ -853,8 +1300,8 @@ def _slide_headline(
     if slide_count == 1 or slide_index == 0:
         return _short_poster_copy(
             direction.poster_headline,
-            max_words=5,
-            max_chars=32,
+            max_words=7,
+            max_chars=52,
             fallback=direction.concept_title,
         )
     if slide_index == 1:
@@ -867,15 +1314,13 @@ def _slide_headline(
         )
     return _short_poster_copy(
         direction.poster_cta,
-        max_words=4,
-        max_chars=28,
+        max_words=5,
+        max_chars=40,
         fallback="Find It In Store",
     )
 
 
-def _short_poster_copy(
-    value: str, *, max_words: int, max_chars: int, fallback: str
-) -> str:
+def _short_poster_copy(value: str, *, max_words: int, max_chars: int, fallback: str) -> str:
     """Return complete short words only; poster copy never uses an ellipsis."""
     normalized = " ".join(value.replace("…", " ").replace("...", " ").split()).strip()
     words = normalized.strip(" .,:;!?-—").split()
@@ -894,9 +1339,7 @@ def _short_poster_copy(
     return " ".join(clean_fallback.split()[:max_words])[:max_chars].strip()
 
 
-def _poster_lines(
-    draw: Any, text: str, font: Any, max_width: int, *, max_lines: int
-) -> list[str]:
+def _poster_lines(draw: Any, text: str, font: Any, max_width: int, *, max_lines: int) -> list[str]:
     lines: list[str] = []
     current = ""
     for word in text.split():
@@ -920,25 +1363,55 @@ def _fit_display_font(
     *,
     archetype: str,
     starting_size: int,
+    max_lines: int = 2,
+    max_height: int | None = None,
 ) -> Any:
-    for size in range(starting_size, 31, -3):
+    minimum_size = 40
+    for size in range(starting_size, minimum_size - 1, -3):
         font = _load_display_font(size, archetype)
         lines = _wrap_all_text(draw, text, font, max_width)
-        if len(lines) <= 2 and all(
+        fits_width = len(lines) <= max_lines and all(
+            draw.textbbox((0, 0), line, font=font)[2] <= max_width for line in lines
+        )
+        total_height = _font_line_height(draw, font, spacing=1.06) * len(lines)
+        fits_height = max_height is None or total_height <= max_height
+        if fits_width and fits_height:
+            return font
+    return _load_display_font(minimum_size, archetype)
+
+
+def _fit_multiline_plain_font(
+    draw: Any,
+    text: str,
+    max_width: int,
+    *,
+    starting_size: int,
+    minimum_size: int,
+    max_lines: int,
+) -> Any:
+    for size in range(starting_size, minimum_size - 1, -2):
+        font = _load_font(size, bold=False)
+        lines = _wrap_all_text(draw, text, font, max_width)
+        if len(lines) <= max_lines and all(
             draw.textbbox((0, 0), line, font=font)[2] <= max_width for line in lines
         ):
             return font
-    return _load_display_font(31, archetype)
+    return _load_font(minimum_size, bold=False)
 
 
-def _fit_plain_font(
-    draw: Any, text: str, max_width: int, *, starting_size: int
+def _fit_bold_font(
+    draw: Any,
+    text: str,
+    max_width: int,
+    *,
+    starting_size: int,
+    minimum_size: int = 17,
 ) -> Any:
-    for size in range(starting_size, 15, -2):
-        font = _load_font(size, bold=False)
+    for size in range(starting_size, minimum_size - 1, -2):
+        font = _load_font(size, bold=True)
         if draw.textbbox((0, 0), text, font=font)[2] <= max_width:
             return font
-    return _load_font(15, bold=False)
+    return _load_font(minimum_size, bold=True)
 
 
 def _wrap_all_text(draw: Any, text: str, font: Any, max_width: int) -> list[str]:
@@ -985,11 +1458,6 @@ def _color_luminance(value: str) -> float:
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue
 
 
-def _darkest_color(palette: list[str]) -> str:
-    valid = [value for value in palette if value.startswith("#")]
-    return min(valid, key=_color_luminance) if valid else "#161A22"
-
-
 def _best_accent(palette: list[str]) -> str:
     valid = [value for value in palette if value.startswith("#")]
     if not valid:
@@ -1014,9 +1482,22 @@ def _load_font(size: int, *, bold: bool) -> Any:
     from PIL import ImageFont
 
     filenames = (
-        ("arialbd.ttf", "Arial Bold.ttf", "DejaVuSans-Bold.ttf")
+        (
+            "seguisb.ttf",
+            "Segoe UI Semibold.ttf",
+            "arialbd.ttf",
+            "Arial Bold.ttf",
+            "DejaVuSans-Bold.ttf",
+        )
         if bold
-        else ("arial.ttf", "Arial.ttf", "DejaVuSans.ttf")
+        else (
+            "SegUIVar.ttf",
+            "segoeui.ttf",
+            "Segoe UI.ttf",
+            "arial.ttf",
+            "Arial.ttf",
+            "DejaVuSans.ttf",
+        )
     )
     roots = (
         Path("C:/Windows/Fonts"),
@@ -1034,11 +1515,18 @@ def _load_font(size: int, *, bold: bool) -> Any:
 def _load_display_font(size: int, archetype: str) -> Any:
     from PIL import ImageFont
 
-    serif = archetype in {"heritage_craft", "editorial_magazine", "festive_still_life"}
+    serif = archetype_uses_serif(archetype)
     filenames = (
         ("georgiab.ttf", "Georgia Bold.ttf", "DejaVuSerif-Bold.ttf")
         if serif
-        else ("arialbd.ttf", "Arial Bold.ttf", "DejaVuSans-Bold.ttf")
+        else (
+            "bahnschrift.ttf",
+            "Bahnschrift.ttf",
+            "seguisb.ttf",
+            "arialbd.ttf",
+            "Arial Bold.ttf",
+            "DejaVuSans-Bold.ttf",
+        )
     )
     roots = (
         Path("C:/Windows/Fonts"),
@@ -1053,35 +1541,9 @@ def _load_display_font(size: int, archetype: str) -> Any:
     return ImageFont.load_default(size=size)
 
 
-def _wrap_text(draw: Any, text: str, font: Any, max_width: int, *, max_lines: int) -> list[str]:
-    words = " ".join(text.split()).split(" ")
-    lines: list[str] = []
-    current = ""
-    for word in words:
-        candidate = f"{current} {word}".strip()
-        box = draw.textbbox((0, 0), candidate, font=font)
-        if current and box[2] - box[0] > max_width:
-            lines.append(current)
-            current = word
-            if len(lines) == max_lines - 1:
-                break
-        else:
-            current = candidate
-    if current and len(lines) < max_lines:
-        remaining_start = sum(len(line.split()) for line in lines)
-        remaining = words[remaining_start:]
-        final = " ".join(remaining) if len(lines) == max_lines - 1 else current
-        if draw.textbbox((0, 0), final, font=font)[2] > max_width:
-            while final and draw.textbbox((0, 0), final + "…", font=font)[2] > max_width:
-                final = final[:-1]
-            final = final.rstrip() + "…"
-        lines.append(final)
-    return lines or [text]
-
-
-def _font_line_height(draw: Any, font: Any) -> int:
+def _font_line_height(draw: Any, font: Any, *, spacing: float = 1.2) -> int:
     box = draw.textbbox((0, 0), "Ag", font=font)
-    return round((int(box[3]) - int(box[1])) * 1.2)
+    return round((int(box[3]) - int(box[1])) * spacing)
 
 
 def _trim_response_text(response: httpx.Response) -> str:
@@ -1097,7 +1559,9 @@ def get_creative_renderer(
 ) -> CreativeRenderer:
     """Pick the renderer from config.
 
-    With GCP configured, use Vertex Imagen. Otherwise keep the explicit null fallback for local dev.
+    Every keyed provider drives the directed social renderer. The one exception is a Vertex project
+    configured with an Imagen image model, which cannot edit a masked reference and therefore falls
+    to prompt-only stills. Anything unconfigured keeps the explicit null fallback for local dev.
     """
     if settings.ai_provider in {AIProvider.OPENAI, AIProvider.CUSTOM}:
         client = get_openai_media_client(settings, session=session, organization_id=organization_id)
@@ -1122,10 +1586,20 @@ def get_creative_renderer(
             name="gemini-social",
         )
     if settings.gcp_project and settings.ai_provider in {AIProvider.AUTO, AIProvider.VERTEX}:
+        image_location = settings.vertex_ai_image_location or settings.vertex_ai_location
+        if _is_imagen_model(settings.vertex_ai_image_model):
+            # Imagen answers on `:predict` and cannot edit a masked reference, so the directed
+            # renderer cannot drive it. Routing on the model keeps an Imagen-only project working
+            # with prompt-only stills instead of failing every request against `:generateContent`.
+            return VertexImageRenderer(
+                project=settings.gcp_project,
+                location=image_location,
+                model=settings.vertex_ai_image_model,
+            )
         return OpenAISocialRenderer(
             GoogleMediaClient(
                 project=settings.gcp_project,
-                location=settings.vertex_ai_image_location or settings.vertex_ai_location,
+                location=image_location,
                 text_model=settings.vertex_ai_gemini_model,
                 image_model=settings.vertex_ai_image_model,
                 service_account_json=(
@@ -1137,12 +1611,6 @@ def get_creative_renderer(
                 organization_id=organization_id,
             ),
             name="vertex-social",
-        )
-    if settings.gcp_project:
-        return VertexImageRenderer(
-            project=settings.gcp_project,
-            location=settings.vertex_ai_image_location or settings.vertex_ai_location,
-            model=settings.vertex_ai_image_model,
         )
     if not settings.creative_renderer_url or not settings.creative_renderer_api_key:
         return NullCreativeRenderer()

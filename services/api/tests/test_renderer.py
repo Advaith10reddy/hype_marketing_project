@@ -127,29 +127,21 @@ async def test_openai_social_renderer_composites_the_exact_cutout_and_typography
     class FakeMediaClient:
         def __init__(self) -> None:
             self.prompt = ""
-            self.mask_bytes = b""
-            self.reference_bytes = b""
+            self.director_prompt = ""
             self.size = ""
 
         async def plan_creative(self, prompt: str, **_: object) -> dict[str, object]:
-            self.prompt = prompt
+            self.director_prompt = prompt
             return _creative_direction()
 
-        async def edit_image(
-            self,
-            prompt: str,
-            *,
-            image_bytes: bytes,
-            mask_bytes: bytes,
-            size: str,
-            **_: object,
-        ) -> GeneratedMedia:
+        async def generate_image(self, prompt: str, *, size: str) -> GeneratedMedia:
             self.prompt = prompt
-            self.mask_bytes = mask_bytes
-            self.reference_bytes = image_bytes
             self.size = size
+            generated = Image.new("RGB", tuple(int(value) for value in size.split("x")), "#25344A")
+            output = BytesIO()
+            generated.save(output, format="PNG")
             return GeneratedMedia(
-                data=image_bytes, content_type="image/png", model="gpt-image-test"
+                data=output.getvalue(), content_type="image/png", model="gpt-image-test"
             )
 
     media = FakeMediaClient()
@@ -165,10 +157,16 @@ async def test_openai_social_renderer_composites_the_exact_cutout_and_typography
         disclaimer="21+ only. Please drink responsibly.",
         headline="Bring something memorable",
         cta="Visit us this week",
-        store_name="Demo Bottle Shop",
+        store_name="Westford Wines and Spirits",
         extra={
             "category": "whiskey",
             "holiday_names": ["Thanksgiving"],
+            "verified_product_facts": [
+                "Small Batch Bourbon",
+                "45% ABV • 750 ML",
+                "Tasting Notes: Toasted oak and dark chocolate",
+            ],
+            "store_location": "Westford, Massachusetts",
             "post_type": "single_image",
             "target_date": "2026-11-26",
         },
@@ -179,11 +177,17 @@ async def test_openai_social_renderer_composites_the_exact_cutout_and_typography
     assert result.content_type == "image/png"
     assert (result.width, result.height) == (1088, 1360)
     assert media.size == "1088x1360"
-    assert media.reference_bytes
-    assert media.mask_bytes
-    assert "preserve its exact position" in media.prompt.lower()
+    assert "absolutely no bottle" in media.prompt.lower()
     assert result.metadata["direction"]["concept_title"] == "Copper Constellation"
-    assert result.metadata["generation_mode"] == "masked_reference_edit"
+    assert result.metadata["generation_mode"] == "background_generation_exact_overlay"
+    # The occasion that drove concept selection is auditable from the draft afterwards.
+    signals = result.metadata["theme_signals"]
+    assert signals["selection_basis"] == "occasion"
+    assert "gathering" in signals["occasions"]
+    # The director is handed the same signals the deterministic selector scored against.
+    assert "theme_signals" in media.director_prompt
+    assert "ARCHETYPE MENU" in media.director_prompt
+    assert "POSTER COPY HIERARCHY" in media.director_prompt
     layout = result.metadata["layout"]
     copy_bounds = layout["copy_bounds"]
     bottle_bounds = layout["bottle_bounds"]
@@ -191,12 +195,56 @@ async def test_openai_social_renderer_composites_the_exact_cutout_and_typography
     assert copy_bounds[2] < bottle_bounds[0]
     assert layout["disclaimer_bounds"][2] < bottle_bounds[0]
     assert " ".join(layout["disclaimer_lines"]) == request.disclaimer
+    assert layout["price_tag_text"] == "$39.99"
+    assert layout["price_tag_bounds"]
+    assert layout["frame_bounds"]
+    assert layout["poster_headline"] == "Raise The Moment"
+    assert layout["poster_copy_tiers"] == {
+        "tier_1_event_badge": "THANKSGIVING SPECIAL",
+        "tier_2_creative_headline": "Raise The Moment",
+        "tier_3_offer": "$39.99",
+        "tier_4_product_details": ["45% ABV • 750 ML"],
+        "tier_5_cta": "Find It In Store",
+        "tier_5_store_location": "Westford, Massachusetts",
+        "tier_5_compliance": request.disclaimer,
+    }
+    assert layout["contrast_treatment"] == "directional_gradient_with_keyline"
+    assert layout["font_pairing"] == "Bahnschrift + Segoe UI"
+    assert layout["font_sizes"]["headline"] >= 60
+    assert layout["font_sizes"]["store"] >= 24
+    assert layout["font_sizes"]["product"] >= 30
+    assert layout["font_sizes"]["details"] >= 22
+    assert layout["font_sizes"]["cta"] >= 26
+    assert layout["font_sizes"]["disclaimer"] >= 20
+    assert layout["store_name"] == "WESTFORD WINES AND SPIRITS"
+    assert layout["store_location_lines"] == ["WESTFORD, MASSACHUSETTS"]
+    assert layout["font_sizes"]["location"] >= 20
     assert "…" not in layout["poster_headline"]
     assert "..." not in layout["poster_headline"]
-    assert len(layout["poster_headline"].split()) <= 5
+    assert 3 <= len(layout["poster_headline"].split()) <= 7
     with Image.open(BytesIO(result.image_bytes)) as final:
         assert final.size == (1088, 1360)
         assert final.mode == "RGB"
+        # Contrast fades smoothly across the copy side instead of forming the old grey rectangle.
+        sample_y = 700
+        left = copy_bounds[0] + 30
+        middle = (copy_bounds[0] + copy_bounds[2]) // 2
+        right = copy_bounds[2] - 20
+        brightness = [sum(final.getpixel((x, sample_y))) for x in (left, middle, right)]
+        assert brightness[0] < brightness[1] < brightness[2]
+
+    request.extra["post_type"] = "story"
+    story = await renderer.render(request)
+    assert (story.width, story.height) == (1088, 1920)
+    assert story.metadata["layout"]["price_tag_text"] == "$39.99"
+    assert story.metadata["layout"]["font_sizes"]["headline"] >= 60
+
+    request.price = "GUESS THE PRICE"
+    request.extra["engagement_type"] = "guess_price"
+    guess = await renderer.render(request)
+    assert guess.metadata["layout"]["price_tag_label"] == "COMMENT YOUR GUESS"
+    assert guess.metadata["layout"]["price_tag_text"] == "GUESS THE PRICE"
+    assert guess.metadata["layout"]["poster_copy_tiers"]["tier_3_offer"] == "GUESS THE PRICE"
 
 
 @pytest.mark.asyncio
@@ -210,17 +258,18 @@ async def test_openai_carousel_generates_three_coherent_but_distinct_frames() ->
 
     class FakeMediaClient:
         def __init__(self) -> None:
-            self.edit_prompts: list[str] = []
+            self.background_prompts: list[str] = []
 
         async def plan_creative(self, prompt: str, **_: object) -> dict[str, object]:
             return _creative_direction()
 
-        async def edit_image(
-            self, prompt: str, *, image_bytes: bytes, **_: object
-        ) -> GeneratedMedia:
-            self.edit_prompts.append(prompt)
+        async def generate_image(self, prompt: str, *, size: str) -> GeneratedMedia:
+            self.background_prompts.append(prompt)
+            generated = Image.new("RGB", tuple(int(value) for value in size.split("x")), "#281A20")
+            output = BytesIO()
+            generated.save(output, format="PNG")
             return GeneratedMedia(
-                data=image_bytes, content_type="image/png", model="gpt-image-test"
+                data=output.getvalue(), content_type="image/png", model="gpt-image-test"
             )
 
     media = FakeMediaClient()
@@ -247,21 +296,36 @@ async def test_openai_carousel_generates_three_coherent_but_distinct_frames() ->
     )
 
     assert len(results) == 3
-    assert len(media.edit_prompts) == 3
+    assert len(media.background_prompts) == 3
+    assert all("absolutely no bottle" in prompt.lower() for prompt in media.background_prompts)
     assert [item.metadata["beat"] for item in results] == [
         "hero reveal",
         "occasion and atmosphere",
         "product close and call to action",
     ]
     assert all((item.width, item.height) == (1088, 1360) for item in results)
+    assert all(item.metadata["layout"]["price_tag_text"] == "$45.00" for item in results)
+    assert all(
+        item.metadata["layout"]["store_name"] == "WESTFORD WINES AND SPIRITS" for item in results
+    )
+    assert all(
+        item.metadata["layout"]["store_location_lines"] == ["WESTFORD, MASSACHUSETTS"]
+        for item in results
+    )
 
 
 def _creative_direction() -> dict[str, object]:
     return {
         "concept_title": "Copper Constellation",
-        "poster_headline": "Raise The Moment",
-        "poster_kicker": "Holiday Pick",
-        "poster_cta": "Find It In Store",
+        "poster_copy": {
+            "tier_1_event_badge": "HOLIDAY PICK",
+            "tier_2_creative_headline": "Raise The Moment",
+            "tier_3_offer": "$1.00",
+            "tier_4_product_details": ["Aged 18 Years", "45% ABV • 750 ML"],
+            "tier_5_cta": "Find It In Store",
+            "tier_5_store_location": "Somewhere Else",
+            "tier_5_compliance": "Made-up compliance text",
+        },
         "archetype": "cinematic_hero",
         "visual_story": "A bottle reveal surrounded by precise copper light and sculptural shadow.",
         "mood": "warm, dramatic, modern",

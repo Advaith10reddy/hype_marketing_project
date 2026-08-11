@@ -6,6 +6,7 @@ No test here makes a real LLM call — generation is fully mockable, which `PHAS
 from __future__ import annotations
 
 from datetime import date, timedelta
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 
@@ -498,7 +499,14 @@ async def test_local_cutout_creates_reviewable_generated_artwork(
     from PIL import Image
 
     product = await make_product(session, organization.id, sku="WINE-10181")
-    product.attributes = {"stock_codes": ["10181"]}
+    product.subcategory = "Single Malt Scotch"
+    product.region = "Highlands, Scotland"
+    product.abv = Decimal("43")
+    product.size_ml = 750
+    product.attributes = {
+        "stock_codes": ["10181"],
+        "tasting_notes": "Honey, toasted oak, and orange peel",
+    }
     await session.commit()
 
     cutout_buffer = BytesIO()
@@ -513,6 +521,16 @@ async def test_local_cutout_creates_reviewable_generated_artwork(
 
         async def render(self, request) -> RenderedCreative:  # type: ignore[no-untyped-def]
             assert request.product_image_bytes == cutout_buffer.getvalue()
+            assert request.price == str(product.price)
+            assert request.store_name == organization.name
+            assert request.extra["store_location"] == "Austin, TX"
+            assert request.extra["engagement_type"] == "none"
+            assert request.extra["verified_product_facts"] == [
+                "Single Malt Scotch",
+                "Tasting Notes: Honey, toasted oak, and orange peel",
+                "Region: Highlands, Scotland",
+                "43% ABV • 750 ML",
+            ]
             return RenderedCreative(
                 image_bytes=rendered_buffer.getvalue(),
                 content_type="image/png",
@@ -575,7 +593,7 @@ async def test_generated_carousel_preserves_all_ordered_frames(
                     height=1360,
                     metadata={
                         "beat": beat,
-                        "generation_mode": "masked_reference_edit",
+                        "generation_mode": "background_generation_exact_overlay",
                         "direction": {
                             "concept_title": "Three-part campaign",
                             "archetype": "cinematic_hero",
@@ -606,7 +624,9 @@ async def test_generated_carousel_preserves_all_ordered_frames(
     assets = list(
         (
             await session.scalars(
-                select(Asset).where(Asset.organization_id == organization.id).order_by(Asset.filename)
+                select(Asset)
+                .where(Asset.organization_id == organization.id)
+                .order_by(Asset.filename)
             )
         ).all()
     )
