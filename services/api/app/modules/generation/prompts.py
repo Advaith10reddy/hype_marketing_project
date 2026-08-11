@@ -103,10 +103,69 @@ MUST NOT include:
 - Anything implying sale to underage or already-intoxicated people.
 - Any suggestion that pregnant people should drink.
 
+BRAND AWARENESS, NEVER DIRECT SALES — this is the rule that gets accounts banned:
+Meta prohibits peer-to-peer alcohol commerce and any unverified alcohol transaction arranged inside a
+post, a comment thread, or a DM. This account exists for discovery, education, and foot traffic. The
+transaction happens somewhere else, on a site with a 21+ age gate before checkout.
+
+- NEVER state, imply, or hint at a price. No dollar amounts, no "only 24.99", no "under 30 bucks",
+  no "great value at...". If you are given a price, it is context for judging the tier of the bottle,
+  and you must not repeat it.
+- NEVER invite anyone to buy, order, reserve, or pay through Instagram: no "DM us to order", no
+  "comment SOLD", no "we'll hold one for you", no payment handles (Venmo, Zelle, Cash App, PayPal).
+- NEVER offer shipping, delivery, or anything sent to the reader's door.
+- NEVER describe the post as a shop listing or reference a native shop tag.
+- NEVER invent a discount, a sale, a bundle, a former price, or artificial scarcity.
+
+Instead, close on availability and discovery. Wording of this shape is always safe:
+- "Available now in-store at <store name>."
+- "On the shelf this week at <store name>."
+- "Check the link in our bio for current inventory."
+- "Ask our team in-store."
+
 TONE:
 - Warm, knowledgeable, and specific. You are a neighbourhood shop with genuine expertise, not a brand
   shouting. Concrete details beat adjectives.
 - Never imply a quantity of drinks, a speed of drinking, or an effect on the reader.
+"""
+
+#: The copy has to survive being read next to a real brand's post and, in paid placement, being
+#: charged for. These are the specific tells that make a caption read as machine-written; banning the
+#: shapes matters more than banning the words, because a model told only "don't say elevate" will
+#: reach for "unlock" instead.
+ANTI_GENERIC_RULES = """\
+WRITE LIKE A PERSON WHO WORKS IN THE SHOP.
+
+This copy runs on Instagram and Facebook next to real brands, and some of it runs as paid media. Copy
+that reads as machine-written is scrolled past, and in a paid placement it is scrolled past
+expensively. These are bans, not preferences:
+
+NEVER open with any of these shapes:
+- A rhetorical question to the reader ("Looking for the perfect bottle?", "Ready for the weekend?").
+- An imperative abstraction ("Elevate your evening", "Unlock the flavour", "Discover the difference",
+  "Indulge in", "Treat yourself to", "Say hello to").
+- "Whether you're ... or ...", "Look no further", "Introducing", "Meet the", "Picture this".
+- "Cheers to", "Here's to", "Raise a glass to" — every alcohol account on the platform opens this way.
+- The bottle's own name as a bare label followed by a colon.
+
+NEVER use these anywhere:
+- "perfect for", "the perfect", "must-have", "game-changer", "elevate", "curated", "crafted to
+  perfection", "a symphony of", "notes of pure", "journey", "experience like no other", "next level",
+  "hidden gem", "your new go-to", "let's dive in", "in today's world".
+- Three adjectives in a row. Two is already one too many.
+- An em dash used to bolt a summarising clause onto the end of a sentence.
+- A closing line that restates the opening line in different words.
+
+ALWAYS do these:
+- Put something CONCRETE and CHECKABLE in the first two lines: the region, the grape or grain, the
+  cask, the vintage, what it actually tastes of, what to eat with it, what shelf it is on, what a
+  customer said. If the supplied data has no concrete detail, write about the occasion or the shop
+  instead — do not invent one.
+- Write the hook as a sentence that would still make sense with no image attached.
+- Vary the sentence length. A short one. Then one that has room to explain why the thing you just
+  said matters.
+- Use "we" and "you" — this is a shop talking to a neighbour, not a brand addressing a market.
+- Earn the last line. It should give the reader something they did not have at the start.
 """
 
 OUTPUT_SCHEMA = """\
@@ -117,7 +176,8 @@ Respond with a single JSON object and nothing else. Schema:
   "hook": string,               // the first line, under 200 characters
   "hashtags": string[],         // up to 30, each starting with #
   "first_comment": string,      // hashtags and any overflow, posted as the first comment
-  "cta": string,                // one short call to action
+  "cta": string,                // one short call to action - availability or discovery ONLY,
+                                //   never "buy", "order", "DM us", or a price
   "engagement_type": string,    // echo back the engagement type you were asked for
   "rationale": string           // one sentence on why this angle, for the human reviewer
 }
@@ -168,7 +228,9 @@ class GenerationContext:
     #: Free-text brief from prompt-a-campaign. Operator-supplied, so trusted more than scraped data —
     #: but still placed in the data block, because it is not our text.
     operator_brief: str | None = None
-    #: Whether the price may be mentioned. False for guess-the-price posts.
+    #: Whether the *creative* may carry a price treatment at all. The caption never may — see
+    #: `COMPLIANCE_RULES` § brand awareness — so this now only distinguishes a guess-the-price poster
+    #: (which advertises the mechanic) from an ordinary one (which points at the shelf).
     may_mention_price: bool = True
     #: Phase 6. Guidance derived from what this org's reviewers actually edit and reject. Belongs in the
     #: **system** prompt, not the data block: it is generated from our own reviewers' recorded actions,
@@ -184,6 +246,7 @@ def build_system_prompt(context: GenerationContext) -> str:
 
     sections = [
         COMPLIANCE_RULES,
+        ANTI_GENERIC_RULES,
         f"POST FORMAT:\n{POST_TYPE_GUIDANCE.get(context.post_type, '')}",
         f"ENGAGEMENT MECHANIC:\n{ENGAGEMENT_PATTERNS.get(context.engagement_type, '')}",
         (
@@ -279,19 +342,42 @@ def build_user_content(context: GenerationContext) -> str:
             "size_ml": product.size_ml,
             "notes": product.attributes,
         }
-        if context.may_mention_price and product.price is not None:
-            data["product"]["price_usd"] = str(product.price)
+        # The exact price is never sent. A model that has seen "$27.99" will eventually write it, and
+        # one price in one caption next to one purchase prompt is the whole Meta problem. A coarse
+        # tier gives the model everything it legitimately needs — whether to write about a Tuesday
+        # bottle or a gift-worthy one — and nothing it can leak.
+        tier = _price_tier(product.price)
+        if tier is not None:
+            data["product"]["price_tier"] = tier
+        data["product"]["price_disclosure"] = (
+            "Never state, imply, or hint at a price. Close on availability instead."
+        )
 
     if context.operator_brief:
         data["operator_brief"] = context.operator_brief
 
-    if not context.may_mention_price:
-        data["price_withheld_note"] = (
-            "The price is deliberately not provided: this is a guess-the-price post."
-        )
-
     body = json.dumps(data, indent=2, ensure_ascii=False, default=str)
     return f"<store_data>\n{body}\n</store_data>\n\nWrite the post."
+
+
+#: Coarse enough that no caption can reconstruct a shelf price from it, specific enough to change how
+#: the bottle should be written about. The boundaries are the ordinary US retail tiers.
+_PRICE_TIERS: tuple[tuple[Decimal, str], ...] = (
+    (Decimal("15"), "everyday"),
+    (Decimal("30"), "midrange"),
+    (Decimal("60"), "premium"),
+    (Decimal("120"), "luxury"),
+)
+
+
+def _price_tier(price: Decimal | None) -> str | None:
+    """Bucket a price into a tier the model may reason about but cannot quote."""
+    if price is None:
+        return None
+    for ceiling, label in _PRICE_TIERS:
+        if price < ceiling:
+            return label
+    return "collector"
 
 
 def ensure_compliance_strings(

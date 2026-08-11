@@ -104,10 +104,10 @@ export function LearningPanel() {
               {adjustments.map((adjustment) => (
                 <div
                   key={adjustment.id}
-                  className="flex flex-wrap items-start justify-between gap-3 rounded-md border border-slate-200 p-3 dark:border-slate-800"
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-control border border-line p-3"
                 >
                   <div className="max-w-2xl">
-                    <p className="flex flex-wrap items-center gap-2 font-medium text-slate-900 dark:text-slate-100">
+                    <p className="flex flex-wrap items-center gap-2 font-medium text-ink">
                       {adjustment.label}
                       <Badge
                         tone={
@@ -122,15 +122,13 @@ export function LearningPanel() {
                       >
                         {adjustment.percent}
                       </Badge>
-                      <span className="text-xs font-normal uppercase tracking-wide text-slate-400">
+                      <span className="text-xs font-normal uppercase tracking-wide text-ink-subtle">
                         {adjustment.dimension.replace("_", " ")}
                       </span>
                       {adjustment.overridden ? <Badge tone="info">overridden</Badge> : null}
                       {!adjustment.enabled ? <Badge tone="neutral">off</Badge> : null}
                     </p>
-                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                      {adjustment.reason}
-                    </p>
+                    <p className="mt-1 text-sm text-ink-muted">{adjustment.reason}</p>
                   </div>
                   <Button
                     size="sm"
@@ -148,7 +146,7 @@ export function LearningPanel() {
               hint="Nothing has enough measured posts behind it. Planning runs on the configured weights alone until it does."
             />
           )}
-          <p className="mt-3 text-xs text-slate-500">{learning.data.bounds_note}</p>
+          <p className="mt-3 text-xs text-ink-muted">{learning.data.bounds_note}</p>
         </CardContent>
       </Card>
 
@@ -167,7 +165,7 @@ export function LearningPanel() {
           ) : working.data && working.data.rollups.length > 0 ? (
             <>
               {working.data.headlines.length > 0 ? (
-                <ul className="mb-4 space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
+                <ul className="mb-4 space-y-1.5 text-sm text-ink">
                   {working.data.headlines.map((line) => (
                     <li key={line}>· {line}</li>
                   ))}
@@ -192,7 +190,7 @@ export function LearningPanel() {
                   <Tbody>
                     {working.data.rollups.map((rollup) => (
                       <tr key={`${rollup.dimension}-${rollup.value}`}>
-                        <Td className="text-slate-500">{rollup.dimension.replace("_", " ")}</Td>
+                        <Td className="text-ink-muted">{rollup.dimension.replace("_", " ")}</Td>
                         <Td>{rollup.label}</Td>
                         <Td className="text-right tabular-nums">
                           {rollup.avg_engagement_rate ? `${rollup.avg_engagement_rate}%` : "—"}
@@ -203,7 +201,7 @@ export function LearningPanel() {
                         <Td className="text-right tabular-nums">
                           {rollup.sample_size}
                           {rollup.reliable ? null : (
-                            <span className="ml-1 text-xs text-slate-400">too few</span>
+                            <span className="ml-1 text-xs text-ink-subtle">too few</span>
                           )}
                         </Td>
                       </tr>
@@ -236,11 +234,11 @@ export function LearningPanel() {
         </CardHeader>
         <CardContent>
           {guidance.length > 0 ? (
-            <ul className="space-y-2 text-sm text-slate-700 dark:text-slate-300">
+            <ul className="space-y-2 text-sm text-ink">
               {guidance.map((line) => (
-                <li key={line.line} className="rounded-md bg-slate-50 p-3 dark:bg-slate-900">
+                <li key={line.line} className="rounded-control bg-surface-sunken p-3">
                   {line.line}
-                  <span className="mt-1 block text-xs text-slate-500">
+                  <span className="mt-1 block text-xs text-ink-muted">
                     From {line.count} × {SIGNAL_LABELS[line.signal] ?? line.signal}
                   </span>
                 </li>
@@ -271,12 +269,12 @@ export function LearningPanel() {
         <CardContent>
           <div className="flex flex-wrap items-baseline gap-6">
             <div>
-              <p className="text-3xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+              <p className="text-3xl font-semibold tabular-nums text-ink">
                 {feedback.approval_without_edits_rate
                   ? `${feedback.approval_without_edits_rate}%`
                   : "—"}
               </p>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-ink-muted">
                 {feedback.drafts_reviewed > 0
                   ? `${feedback.drafts_approved_clean} of ${feedback.drafts_reviewed} drafts reviewed`
                   : "Nothing reviewed yet"}
@@ -284,10 +282,10 @@ export function LearningPanel() {
             </div>
             {feedback.caption_length_target ? (
               <div>
-                <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                <p className="text-sm font-medium text-ink">
                   ~{feedback.caption_length_target} characters
                 </p>
-                <p className="text-xs text-slate-500">where reviewers land when they shorten one</p>
+                <p className="text-xs text-ink-muted">where reviewers land when they shorten one</p>
               </div>
             ) : null}
           </div>
@@ -318,10 +316,10 @@ export function LearningPanel() {
           ) : null}
 
           <details className="mt-4 text-sm">
-            <summary className="cursor-pointer text-slate-500 hover:text-slate-700 dark:hover:text-slate-300">
+            <summary className="cursor-pointer text-ink-muted hover:text-ink">
               Reviewer actions behind all of this ({feedback.total_events})
             </summary>
-            <ul className="mt-2 space-y-1 text-slate-600 dark:text-slate-400">
+            <ul className="mt-2 space-y-1 text-ink-muted">
               {Object.entries(feedback.counts).map(([signal, count]) => (
                 <li key={signal}>
                   {SIGNAL_LABELS[signal] ?? signal}: <span className="tabular-nums">{count}</span>

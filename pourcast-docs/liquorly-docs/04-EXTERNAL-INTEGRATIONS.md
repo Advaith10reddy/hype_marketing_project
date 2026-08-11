@@ -124,9 +124,19 @@ For consistent, branded product creatives (preferred over raw AI image-gen for r
 
 ## Local events
 
-- **Ticketmaster Discovery API** and/or **Eventbrite API**, queried by the store's city/geo + date range.
-- Normalize into `local_events`. Cache; refresh daily via Cloud Scheduler.
-- Map event categories → product relevance (e.g. big sports night → beer/whiskey features).
+- **SerpApi Google Events** is the sole automated discovery source, queried with several narrow searches
+  around Westford, Massachusetts. A daily scheduler trigger runs before planning; the API calls SerpApi
+  only when the last successful refresh is at least 48 hours old.
+- Normalize and fingerprint title + local occurrence time + venue/address. Overlapping queries and later
+  refreshes update the same `local_events` row.
+- Apply a deterministic fail-closed safety gate before persistence. Any child, youth, family, all-ages,
+  school, student, college, camp, library, children's museum, or under-21 signal rejects the event even
+  when another field says 21+. An ambiguous event is rejected rather than classified by an LLM.
+- Approved events store direct category affinities. Examples: an adult pro-sports watch party maps to
+  beer/whiskey; an adult pairing dinner maps to wine; explicit bourbon/scotch maps to whiskey; explicit
+  sake/soju maps to `sake_and_soju`. Explicit beverage evidence overrides broad event guesses.
+- Event influence exists only on D-3, D-2, D-1, and D0. With the default event weight, a full-affinity
+  product receives 0.15, 0.30, 0.45, and 0.60 points. The 21-day cooldown remains a hard SKU exclusion.
 
 ---
 

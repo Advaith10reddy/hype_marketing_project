@@ -19,12 +19,13 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import NotFoundError, ValidationFailedError
+from app.core.errors import ExternalServiceError, NotFoundError, ValidationFailedError
 from app.modules.assets import service as assets_service
 from app.modules.assets.models import AssetSource, RightsStatus
 from app.modules.assets.storage import MediaStorage
-from app.modules.calendars.models import Theme
+from app.modules.calendars.models import EventSafetyStatus, LocalEvent, Theme
 from app.modules.catalog.models import Product, ProductCategory
+from app.modules.compliance.sanitizer import sanitize_copy
 from app.modules.decisioning.enums import CampaignGoal
 from app.modules.decisioning.service import build_context, run_decision
 from app.modules.generation.asset_selection import AssetSelection, select_assets
@@ -45,6 +46,7 @@ from app.modules.generation.prompts import (
 )
 from app.modules.integrations.llm import LLMClient, LLMResult
 from app.modules.integrations.renderer import CreativeRenderer, RenderRequest
+from app.modules.integrations.video import SocialVideoRenderer, VideoRequest
 from app.modules.optimization.service import (
     guidance_lines,
     preferred_shape,
@@ -94,14 +96,12 @@ WEEKDAY_POST_TYPE_FALLBACK: dict[int, PostType] = {
 def _poster_product_facts(product: Product) -> list[str]:
     """Build short, display-safe facts exclusively from catalog fields supplied by the retailer."""
     facts: list[str] = []
-    non_marketing_categories = {"allocated", "liquor", "other", "spirits", "unknown", "n/a", "none"}
-    subcategory = (product.subcategory or "").strip()
     category = product.category.value.replace("_", " ").strip()
-    category_fact = (
-        subcategory if subcategory.casefold() not in non_marketing_categories else category
-    )
-    if category_fact.casefold() not in non_marketing_categories:
-        facts.append(category_fact.title())
+    non_marketing_categories = {"non alcoholic", "unclassified"}
+    if category not in non_marketing_categories:
+        # The poster uses the stable marketing family (Whiskey), while the caption model still gets
+        # the exact source subcategory (Bourbon, Single Malt Scotch, and so on) as reference data.
+        facts.append(category.title())
 
     attributes = product.attributes or {}
     used_values: set[str] = set()
@@ -136,6 +136,29 @@ def _poster_product_facts(product: Product) -> list[str]:
     return facts[:8]
 
 
+def _poster_spec_line(product: Product) -> str:
+    """The small specification line under the product name — "Wine • 750 ML".
+
+    Category and volume only. Nothing here may become a claim, and nothing here may become a price.
+    """
+    parts: list[str] = []
+    category = product.category.value.replace("_", " ").strip()
+    if category not in {"non alcoholic", "unclassified"}:
+        parts.append(category.title())
+    if product.size_ml is not None:
+        parts.append(f"{product.size_ml} ML")
+    return " • ".join(parts)
+
+
+def _store_plaque(store_name: str, established_year: str | None) -> str:
+    """The store's branding, as it will be etched onto a physical asset inside the scene."""
+    name = " ".join((store_name or "").split()).upper()
+    if not name:
+        return ""
+    year = " ".join((established_year or "").split())
+    return f"{name} EST. {year}" if year else name
+
+
 def _store_location(city: str | None, state: str | None) -> str:
     city_label = " ".join((city or "Westford").split())
     raw_state = " ".join((state or "Massachusetts").split())
@@ -157,6 +180,11 @@ class DraftRequest:
     target_platforms: list[str] | None = None
     focus_category: ProductCategory | None = None
     campaign_goal: CampaignGoal = CampaignGoal.AUTO
+    event_id: uuid.UUID | None = None
+    excluded_product_ids: tuple[uuid.UUID, ...] = ()
+    event_category_usage: dict[ProductCategory, int] | None = None
+    event_category_history: tuple[ProductCategory, ...] = ()
+    minimum_event_candidates: int = 1
 
 
 def local_weekday(target_date: date, timezone: str) -> int:
@@ -229,12 +257,15 @@ async def build_generation_context(
     target_platforms: list[str],
     operator_brief: str | None = None,
     campaign_goal: CampaignGoal = CampaignGoal.AUTO,
+    event_override: LocalEvent | None = None,
 ) -> GenerationContext:
     settings_row = await _load_settings(session, organization.id)
     age, responsibility, required_hashtags = _compliance_strings(settings_row)
     default_hashtags = [str(tag) for tag in (settings_row.default_hashtags if settings_row else [])]
 
-    scoring_context, _ = await build_context(session, organization, target_date)
+    scoring_context, _ = await build_context(
+        session, organization, target_date, event_override=event_override
+    )
     learned, refinement_version = await guidance_lines(session, organization.id)
 
     product_context = None
@@ -287,6 +318,7 @@ async def _render_local_social_creative(
     context: GenerationContext,
     headline: str | None,
     cta: str | None,
+    established_year: str = "",
 ) -> tuple[AssetSelection | None, dict[str, Any]]:
     """Render an ordered, reviewable creative set from the exact stock-code cutout.
 
@@ -320,12 +352,11 @@ async def _render_local_social_creative(
                 product_image_bytes=cutout_bytes,
                 product_image_content_type=cutout.content_type,
                 product_name=product.name,
-                # Product posters always carry a deliberate price-tag treatment. Guess-the-price
-                # posts keep the real value hidden, but still get a tag that reinforces the mechanic.
+                # The poster carries an availability treatment, never a price. A shelf price burned
+                # into the creative is the same Meta problem as one in the caption, and it is worse:
+                # a reviewer can edit a caption, but the number is baked into the pixels.
                 price=(
-                    str(product.price)
-                    if context.may_mention_price and product.price is not None
-                    else ("GUESS THE PRICE" if not context.may_mention_price else "PRICE IN STORE")
+                    "GUESS THE PRICE" if not context.may_mention_price else "AVAILABLE IN STORE"
                 ),
                 theme_label=context.theme_label,
                 disclaimer=disclaimer,
@@ -336,6 +367,11 @@ async def _render_local_social_creative(
                     "category": product.category.value,
                     "subcategory": product.subcategory,
                     "brand": product.brand,
+                    # The two text slots the integrated renderer puts into the scene as physical
+                    # objects. Built from catalogue data so every bottle gets its own, rather than
+                    # one product's wording being baked in for all of them.
+                    "spec_line": _poster_spec_line(product),
+                    "store_plaque": _store_plaque(organization.name, established_year),
                     "region": product.region,
                     "abv": str(product.abv) if product.abv is not None else None,
                     "size_ml": product.size_ml,
@@ -437,6 +473,97 @@ async def _render_local_social_creative(
     )
 
 
+async def _render_social_video(
+    session: AsyncSession,
+    organization: Organization,
+    video_renderer: SocialVideoRenderer,
+    storage: MediaStorage,
+    *,
+    product: Product,
+    context: GenerationContext,
+    direction: dict[str, Any] | None,
+) -> tuple[AssetSelection | None, dict[str, Any]]:
+    """Produce the clip for a reel or video draft.
+
+    Reels were previously planned and never produced: the shape selector picks `reel` for Sundays,
+    the still path explicitly skips that post type, and the draft then arrived with no media and
+    stalled at the compliance gate's asset check with nothing for the operator to do about it.
+
+    The clip inherits the still's art direction where one exists, so a reel and its companion poster
+    read as one campaign rather than two unrelated ideas about the same bottle. Like every generated
+    asset it lands `unverified`: producing a video does not approve one.
+    """
+    palette = direction.get("palette") if direction else None
+    request = VideoRequest(
+        product_name=product.name,
+        category=product.category.value,
+        concept_title=str((direction or {}).get("concept_title") or "") or None,
+        visual_story=str((direction or {}).get("visual_story") or "") or None,
+        mood=str((direction or {}).get("mood") or "") or None,
+        lighting=str((direction or {}).get("lighting") or "") or None,
+        environment=str((direction or {}).get("environment") or "") or None,
+        palette=[str(colour) for colour in palette] if isinstance(palette, list) else [],
+        theme_label=context.theme_label,
+        holiday_names=context.holiday_names,
+        store_name=context.store_name,
+    )
+
+    try:
+        rendered = await video_renderer.render(request)
+    except Exception as exc:
+        # A failed clip must not lose the draft. The copy is still worth reviewing, and the operator
+        # can attach media by hand — so this reports and returns rather than raising.
+        logger.exception(
+            "social_video_render_failed",
+            extra={"product_id": str(product.id), "provider": video_renderer.name},
+        )
+        return None, {
+            "provider": video_renderer.name,
+            "status": "failed",
+            "error": str(exc)[:300] or type(exc).__name__,
+        }
+
+    asset = await assets_service.upload_asset(
+        session,
+        storage,
+        organization_id=organization.id,
+        data=rendered.data,
+        filename=f"social-{product.sku}-{context.target_date.isoformat()}.mp4",
+        content_type=rendered.content_type,
+        source=AssetSource.AI_GENERATED,
+        rights_status=RightsStatus.UNVERIFIED,
+        product_id=product.id,
+        tags=[
+            "generated-social-video",
+            f"provider:{video_renderer.name}",
+            f"model:{rendered.model}",
+        ],
+        notes=(
+            f"Generated with {rendered.model}. Watch it end to end and clear its rights before "
+            "publishing — a video cannot be edited after the fact the way a caption can."
+        ),
+        commit=False,
+    )
+
+    return (
+        AssetSelection(
+            asset_ids=[asset.id],
+            needs_manual_asset=True,
+            note="Generated video is ready for review; watch it before clearing it.",
+        ),
+        {
+            "provider": video_renderer.name,
+            "status": "generated_unverified",
+            "asset_id": str(asset.id),
+            "model": rendered.model,
+            "seconds": rendered.seconds,
+            "size": rendered.size,
+            "external_id": rendered.external_id,
+            "prompt": rendered.prompt,
+        },
+    )
+
+
 async def _recent_creative_signatures(
     session: AsyncSession, organization_id: uuid.UUID
 ) -> list[dict[str, Any]]:
@@ -499,6 +626,8 @@ async def create_draft(
     renderer: CreativeRenderer | None = None,
     storage: MediaStorage | None = None,
     bottle_cutout_dir: str | None = None,
+    video_renderer: SocialVideoRenderer | None = None,
+    established_year: str = "",
 ) -> PostDraft:
     """Produce one draft. Either it is fully created or nothing is written."""
     weekday = local_weekday(request.target_date, organization.timezone)
@@ -508,8 +637,31 @@ async def create_draft(
     rationale: str | None = None
     decision_run_id: uuid.UUID | None = None
     decision_summary: dict[str, Any] | None = None
+    event_override: LocalEvent | None = None
 
-    if request.theme_id is not None:
+    if request.event_id is not None:
+        event_override = (
+            await session.execute(
+                select(LocalEvent).where(
+                    LocalEvent.id == request.event_id,
+                    LocalEvent.organization_id == organization.id,
+                    LocalEvent.active.is_(True),
+                    LocalEvent.marketing_eligible.is_(True),
+                    LocalEvent.safety_status == EventSafetyStatus.APPROVED,
+                )
+            )
+        ).scalar_one_or_none()
+        if event_override is None:
+            raise ValidationFailedError(
+                "The event is not active, safety-approved, and marketing-eligible.",
+                code="event_not_marketing_eligible",
+            )
+
+    if event_override is not None:
+        # Event copy must not inherit a conflicting weekday promise (for example, tequila wording on
+        # a beer watch-party post). The event itself is the creative theme for this slot.
+        theme = None
+    elif request.theme_id is not None:
         theme = (
             await session.execute(
                 select(Theme).where(
@@ -567,6 +719,11 @@ async def create_draft(
             request.target_date,
             eligible_product_ids=eligible_product_ids,
             focus_category_override=request.focus_category,
+            excluded_product_ids=request.excluded_product_ids,
+            event_override=event_override,
+            event_category_usage=request.event_category_usage,
+            event_category_history=request.event_category_history,
+            minimum_candidates=request.minimum_event_candidates,
             campaign_goal=request.campaign_goal,
         )
         if cutout_filter_applied:
@@ -617,6 +774,12 @@ async def create_draft(
                 code="no_eligible_product_in_category",
             )
 
+        elif event_override is not None:
+            raise ValidationFailedError(
+                run.rationale,
+                code="no_eligible_event_product",
+            )
+
     context = await build_generation_context(
         session,
         organization,
@@ -628,6 +791,7 @@ async def create_draft(
         target_platforms=platforms,
         operator_brief=request.operator_brief,
         campaign_goal=request.campaign_goal,
+        event_override=event_override,
     )
 
     system_prompt = build_system_prompt(context)
@@ -636,8 +800,18 @@ async def create_draft(
     # Any failure here raises before anything is added to the session — no half-saved drafts.
     result: LLMResult = await llm.generate_post(system_prompt, user_content)
 
+    # Brand awareness, not direct sales: strip any price or transactional CTA the model produced
+    # despite the prompt rules, *before* the required strings are appended. Doing it in this order
+    # means the sanitiser can never eat the age/responsibility footer it is about to add.
+    sanitized = sanitize_copy(
+        caption=result.post.caption,
+        first_comment=result.post.first_comment,
+        cta=result.post.cta,
+        store_name=organization.name,
+    )
+
     caption, first_comment, hashtags = ensure_compliance_strings(
-        result.post.caption, result.post.first_comment, result.post.hashtags, context
+        sanitized.caption, sanitized.first_comment, result.post.hashtags, context
     )
 
     selection = await select_assets(
@@ -664,7 +838,8 @@ async def create_draft(
             product=product,
             context=context,
             headline=result.post.hook,
-            cta=result.post.cta,
+            cta=sanitized.cta,
+            established_year=established_year,
         )
         if generated_selection is not None:
             selection = generated_selection
@@ -675,6 +850,30 @@ async def create_draft(
                 "message": "No local cutout was found; an existing cleared product asset was used.",
             }
 
+    # Reels and vertical video take the clip path instead. Without this branch the shape selector
+    # could choose `reel` and the draft would arrive with nothing attached, blocked by the asset
+    # check with no way for the operator to unblock it short of finding media themselves.
+    video_meta: dict[str, Any] | None = None
+    if (
+        video_renderer is not None
+        and storage is not None
+        and product is not None
+        and post_type in {PostType.REEL, PostType.VIDEO}
+    ):
+        video_selection, video_meta = await _render_social_video(
+            session,
+            organization,
+            video_renderer,
+            storage,
+            product=product,
+            context=context,
+            # Reuse the still's direction when this draft also produced one, so the clip and the
+            # poster are visibly the same campaign.
+            direction=(creative_meta or {}).get("direction"),
+        )
+        if video_selection is not None:
+            selection = video_selection
+
     generation_meta: dict[str, Any] = {
         **result.usage.as_dict(),
         "hook": result.post.hook,
@@ -684,14 +883,27 @@ async def create_draft(
         "engagement_returned": result.post.engagement_type.value,
         "campaign_goal": request.campaign_goal.value,
     }
+    if sanitized.changed:
+        # The reviewer should see that the copy was altered and why — a silent rewrite of a
+        # regulated-category post is exactly the kind of thing that has to stay auditable.
+        generation_meta["compliance_sanitizer"] = sanitized.removals
     if rationale:
         generation_meta["decision_rationale"] = rationale
     if decision_run_id:
         generation_meta["decision_run_id"] = str(decision_run_id)
+    if event_override is not None:
+        generation_meta["event"] = {
+            "id": str(event_override.id),
+            "title": event_override.title,
+            "starts_at": event_override.starts_at.isoformat(),
+            "relevance": event_override.relevance,
+        }
     if decision_summary is not None:
         generation_meta["decision"] = decision_summary
     if creative_meta is not None:
         generation_meta["creative"] = creative_meta
+    if video_meta is not None:
+        generation_meta["video"] = video_meta
     if context.prompt_refinement_version:
         # Which learned guidance produced this draft. Without it, "has the copy got better" is a matter
         # of opinion rather than something the approval-without-edits rate can answer per version.
@@ -723,7 +935,7 @@ async def create_draft(
         caption=caption,
         hashtags=hashtags,
         first_comment=first_comment,
-        cta=result.post.cta,
+        cta=sanitized.cta,
         target_platforms=platforms,
         asset_ids=selection.as_str_ids,
         needs_manual_asset=selection.needs_manual_asset,
@@ -757,6 +969,7 @@ async def generate_artwork_for_draft(
     storage: MediaStorage,
     *,
     bottle_cutout_dir: str | None,
+    established_year: str = "",
 ) -> PostDraft:
     """Retry only the media step after a missing SKU cutout has been supplied."""
     if draft.product_id is None:
@@ -820,6 +1033,7 @@ async def generate_artwork_for_draft(
         context=context,
         headline=headline,
         cta=draft.cta,
+        established_year=established_year,
     )
     if selection is None:
         draft.generation_meta = {**dict(draft.generation_meta or {}), "creative": creative_meta}
@@ -836,6 +1050,111 @@ async def generate_artwork_for_draft(
         "asset_note": selection.note,
         "creative": creative_meta,
     }
+    draft.compliance_status = ComplianceStatus.UNCHECKED
+    draft.compliance_report = {}
+    await session.commit()
+    await session.refresh(draft)
+    return draft
+
+
+async def generate_video_for_draft(
+    session: AsyncSession,
+    organization: Organization,
+    draft: PostDraft,
+    video_renderer: SocialVideoRenderer,
+    storage: MediaStorage,
+) -> PostDraft:
+    """Produce (or re-produce) the clip for an existing reel or video draft.
+
+    The counterpart to `generate_artwork_for_draft`, and the reason it exists is the same: media is
+    the step most likely to be unavailable when the draft is first written. Video adds two reasons of
+    its own — the org may not have had a model configured yet, and a Sora call takes the better part
+    of a minute, which is far too long to hold the draft-creation request open on a reel day.
+
+    Without this, a reel generated while video was switched off could never be filled in. It would
+    sit in the queue with no media, blocked by the compliance asset check, and the only way out would
+    be to throw the copy away and generate the whole draft again.
+    """
+    if draft.post_type not in {PostType.REEL, PostType.VIDEO}:
+        raise ValidationFailedError(
+            "Only reels and video posts take a generated clip. Use generate-artwork for stills.",
+            code="draft_is_not_video",
+        )
+    if draft.product_id is None:
+        raise ValidationFailedError(
+            "This draft has no selected product to film.", code="draft_has_no_product"
+        )
+
+    product = (
+        await session.execute(
+            select(Product).where(
+                Product.id == draft.product_id,
+                Product.organization_id == organization.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if product is None:
+        raise NotFoundError("Product not found")
+
+    theme = None
+    if draft.theme_id is not None:
+        theme = (
+            await session.execute(
+                select(Theme).where(
+                    Theme.id == draft.theme_id,
+                    Theme.organization_id == organization.id,
+                )
+            )
+        ).scalar_one_or_none()
+
+    raw_goal = str((draft.generation_meta or {}).get("campaign_goal") or CampaignGoal.AUTO.value)
+    try:
+        campaign_goal = CampaignGoal(raw_goal)
+    except ValueError:
+        campaign_goal = CampaignGoal.AUTO
+
+    context = await build_generation_context(
+        session,
+        organization,
+        target_date=draft.target_date,
+        product=product,
+        theme=theme,
+        post_type=draft.post_type,
+        engagement_type=draft.engagement_type,
+        target_platforms=[str(value) for value in draft.target_platforms],
+        campaign_goal=campaign_goal,
+    )
+
+    existing_meta = dict(draft.generation_meta or {})
+    selection, video_meta = await _render_social_video(
+        session,
+        organization,
+        video_renderer,
+        storage,
+        product=product,
+        context=context,
+        # Reuse the art direction if this draft ever produced a still, so the clip matches it.
+        direction=(existing_meta.get("creative") or {}).get("direction"),
+    )
+
+    if selection is None:
+        # Record why, then fail loudly. Returning a draft that silently still has no media is how an
+        # operator ends up clicking the same button four times.
+        draft.generation_meta = {**existing_meta, "video": video_meta}
+        await session.commit()
+        raise ExternalServiceError(
+            f"The video could not be generated: {video_meta.get('error', 'unknown error')}",
+            code="video_generation_failed",
+        )
+
+    draft.asset_ids = selection.as_str_ids
+    draft.needs_manual_asset = selection.needs_manual_asset
+    draft.generation_meta = {
+        **existing_meta,
+        "asset_note": selection.note,
+        "video": video_meta,
+    }
+    # New media means the previous verdict describes copy that no longer matches what will publish.
     draft.compliance_status = ComplianceStatus.UNCHECKED
     draft.compliance_report = {}
     await session.commit()
@@ -865,6 +1184,48 @@ async def create_auto_draft(
             origin=DraftOrigin.AUTO,
             post_type=post_type,
             automation_key=automation_key,
+        ),
+        renderer=renderer,
+        storage=storage,
+        bottle_cutout_dir=bottle_cutout_dir,
+    )
+
+
+async def create_event_auto_draft(
+    session: AsyncSession,
+    organization: Organization,
+    llm: LLMClient,
+    target_date: date,
+    event: LocalEvent,
+    *,
+    automation_key: str,
+    excluded_product_ids: tuple[uuid.UUID, ...] = (),
+    category_usage: dict[ProductCategory, int] | None = None,
+    category_history: tuple[ProductCategory, ...] = (),
+    minimum_candidates: int = 1,
+    renderer: CreativeRenderer | None = None,
+    storage: MediaStorage | None = None,
+    bottle_cutout_dir: str | None = None,
+) -> PostDraft:
+    """Create one of the event's D-3/D-2/D-1/D0 slots without relaxing stock or cooldown rules."""
+
+    return await create_draft(
+        session,
+        organization,
+        llm,
+        DraftRequest(
+            target_date=target_date,
+            origin=DraftOrigin.AUTO,
+            automation_key=automation_key,
+            event_id=event.id,
+            excluded_product_ids=excluded_product_ids,
+            event_category_usage=category_usage,
+            event_category_history=category_history,
+            minimum_event_candidates=minimum_candidates,
+            operator_brief=(
+                f"Create an adult-only local-event post for {event.title}. "
+                "Use only the verified event details supplied in context."
+            ),
         ),
         renderer=renderer,
         storage=storage,

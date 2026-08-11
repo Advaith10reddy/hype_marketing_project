@@ -24,6 +24,7 @@ from app.modules.generation.service import DraftRequest
 from app.modules.integrations.configuration import effective_ai_settings
 from app.modules.integrations.llm import get_llm_client
 from app.modules.integrations.renderer import NullCreativeRenderer, get_creative_renderer
+from app.modules.integrations.video import NullSocialVideoRenderer, get_video_renderer
 from app.modules.organizations.models import Organization
 
 router = APIRouter(prefix="/post-drafts", tags=["generation"])
@@ -94,6 +95,14 @@ async def generate_draft(
         runtime_settings, session=session, organization_id=organization.id
     )
     renderer = None if isinstance(candidate_renderer, NullCreativeRenderer) else candidate_renderer
+    # Video is opt-in: an org that has not named a model gets the null renderer and no clip,
+    # rather than a slow, expensive call it never asked for.
+    candidate_video = get_video_renderer(
+        runtime_settings, session=session, organization_id=organization.id
+    )
+    video_renderer = (
+        None if isinstance(candidate_video, NullSocialVideoRenderer) else candidate_video
+    )
 
     draft = await service.create_draft(
         session,
@@ -114,8 +123,10 @@ async def generate_draft(
             campaign_goal=payload.campaign_goal,
         ),
         renderer=renderer,
-        storage=storage if renderer is not None else None,
+        storage=storage if renderer is not None or video_renderer is not None else None,
         bottle_cutout_dir=runtime_settings.local_bottle_cutout_dir,
+        video_renderer=video_renderer,
+        established_year=runtime_settings.store_established_year,
     )
     return PostDraftRead.model_validate(draft)
 
@@ -154,6 +165,43 @@ async def generate_artwork(
         renderer,
         storage,
         bottle_cutout_dir=runtime_settings.local_bottle_cutout_dir,
+        established_year=runtime_settings.store_established_year,
+    )
+    return PostDraftRead.model_validate(updated)
+
+
+@router.post(
+    "/{draft_id}/generate-video",
+    response_model=PostDraftRead,
+    summary="Generate or retry the clip for a reel or video draft",
+    description=(
+        "Runs only the video step. Reels are written without a clip because a video call takes the "
+        "better part of a minute, and because an organization may not have had a video model "
+        "configured when the draft was created. This fills that gap without spending another "
+        "text-model request or reselecting the product."
+    ),
+)
+async def generate_video(
+    draft_id: UUID,
+    organization_id: EditorOrgId,
+    session: Session,
+    settings: SettingsDep,
+    storage: Storage,
+) -> PostDraftRead:
+    organization = await _organization(session, organization_id)
+    runtime_settings = await effective_ai_settings(session, organization.id, settings)
+    video_renderer = get_video_renderer(
+        runtime_settings, session=session, organization_id=organization.id
+    )
+    if isinstance(video_renderer, NullSocialVideoRenderer):
+        raise ValidationFailedError(
+            "No video model is configured. Set OPENAI_VIDEO_MODEL (for example `sora-2`) and "
+            "restart the API.",
+            code="video_provider_not_available",
+        )
+    draft = await service.get_draft(session, organization_id, draft_id)
+    updated = await service.generate_video_for_draft(
+        session, organization, draft, video_renderer, storage
     )
     return PostDraftRead.model_validate(updated)
 

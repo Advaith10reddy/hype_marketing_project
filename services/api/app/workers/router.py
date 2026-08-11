@@ -10,20 +10,25 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, Query
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.db import get_session
+from app.core.errors import ValidationFailedError
 from app.core.worker_auth import VerifiedWorkerCall
 from app.modules.analytics import service as analytics_service
 from app.modules.analytics.schemas import ClassificationResponse, CollectionResponse
 from app.modules.assets.storage import get_storage
 from app.modules.calendars import service as calendars_service
+from app.modules.calendars.models import EventSafetyStatus, LocalEvent
 from app.modules.calendars.schemas import EventRefreshResult
+from app.modules.catalog.models import Product, ProductCategory
 from app.modules.generation import service as generation_service
 from app.modules.generation.enums import PostType
 from app.modules.generation.models import DraftOrigin, PostDraft
@@ -102,10 +107,10 @@ async def demo_worker(
 @router.post(
     "/refresh-events",
     response_model=EventsRefreshResponse,
-    summary="Daily local-events refresh",
+    summary="48-hour local-events refresh",
     description=(
-        "Pulls a rolling window of nearby events for every active organization and upserts them, "
-        "deduped on (source, external_id). Safe to run repeatedly."
+        "Pulls SerpApi Google Events for every active organization at most once per 48 hours, then "
+        "hard-filters child-oriented events and deduplicates approved occurrences."
     ),
 )
 async def refresh_events_worker(
@@ -141,8 +146,6 @@ async def plan_day_worker(
     settings: SettingsDep,
     target_date: Annotated[date | None, Query(description="Defaults to today + lead days")] = None,
 ) -> PlanDayResponse:
-    from sqlalchemy import select
-
     day = target_date or (
         datetime.now(tz=UTC).date() + timedelta(days=settings.daily_draft_lead_days)
     )
@@ -172,6 +175,7 @@ async def plan_day_worker(
         )
         existing_daily = await _auto_drafts_for_day(session, organization.id, day)
         existing_keys = {draft.automation_key for draft in existing_daily if draft.automation_key}
+        created_on_day = 0
         daily_target = max(settings.daily_draft_count, 0)
         existing_weekly_videos = await _weekly_video_count(session, organization.id, day)
         needs_weekly_video = (
@@ -179,8 +183,89 @@ async def plan_day_worker(
             and existing_weekly_videos < max(settings.weekly_video_count, 0)
         )
         planned_weekly_videos = 0
+
+        # Reserve the complete event campaign as soon as it enters the window. Planning D0 first and
+        # then walking backward guarantees that scarce SKUs go to the closest dates; early slots are
+        # the ones skipped when the inventory/cooldown pool is too small.
+        upcoming_events = await _marketing_events_for_day(session, organization, day)
+        for event in upcoming_events:
+            event_date = _event_local_date(event, organization.timezone)
+            slot_dates = [
+                event_date - timedelta(days=offset)
+                for offset in range(4)
+                if event_date - timedelta(days=offset) >= day
+            ]
+            for slot_date in slot_dates:
+                automation_key = f"event:{event.id}:{slot_date.isoformat()}"
+                slot_existing = await _auto_drafts_for_day(session, organization.id, slot_date)
+                slot_keys = {
+                    draft.automation_key for draft in slot_existing if draft.automation_key
+                }
+                if automation_key in slot_keys or len(slot_existing) >= daily_target:
+                    continue
+
+                used_products, category_history = await _event_draft_history(
+                    session, organization.id, event.id
+                )
+                category_usage: dict[ProductCategory, int] = {}
+                for category in category_history:
+                    category_usage[category] = category_usage.get(category, 0) + 1
+                try:
+                    draft = await generation_service.create_event_auto_draft(
+                        session,
+                        organization,
+                        llm,
+                        slot_date,
+                        event,
+                        automation_key=automation_key,
+                        excluded_product_ids=tuple(used_products),
+                        category_usage=category_usage,
+                        category_history=tuple(category_history),
+                        minimum_candidates=1,
+                        renderer=renderer,
+                        storage=get_storage() if renderer is not None else None,
+                        bottle_cutout_dir=runtime_settings.local_bottle_cutout_dir,
+                    )
+                    draft_ids.append(str(draft.id))
+                    if slot_date == day:
+                        created_on_day += 1
+                        existing_keys.add(automation_key)
+                except ValidationFailedError as exc:
+                    logger.info(
+                        "event_campaign_slot_skipped",
+                        extra={
+                            "organization_id": str(organization.id),
+                            "event_id": str(event.id),
+                            "target_date": slot_date.isoformat(),
+                            "reason": exc.message,
+                        },
+                    )
+                    # If the closest remaining slot has no SKU, farther/earlier slots must not steal one.
+                    break
+                except LLMError as exc:
+                    await session.rollback()
+                    error = exc.message
+                    logger.error(
+                        "event_campaign_generation_failed",
+                        extra={
+                            "organization_id": str(organization.id),
+                            "error_message": exc.message,
+                        },
+                    )
+                    break
+                except IntegrityError:
+                    await session.rollback()
+                    logger.info(
+                        "event_campaign_slot_already_created",
+                        extra={"organization_id": str(organization.id), "key": automation_key},
+                    )
+            if error is not None:
+                break
+
         for slot in range(1, daily_target + 1):
-            if len(existing_daily) + len(draft_ids) >= daily_target:
+            if error is not None:
+                break
+            if len(existing_daily) + created_on_day >= daily_target:
                 break
             automation_key = f"auto:{day.isoformat()}:slot:{slot}"
             if automation_key in existing_keys:
@@ -206,6 +291,7 @@ async def plan_day_worker(
                     bottle_cutout_dir=runtime_settings.local_bottle_cutout_dir,
                 )
                 draft_ids.append(str(draft.id))
+                created_on_day += 1
                 if post_type is PostType.VIDEO:
                     planned_weekly_videos += 1
                     needs_weekly_video = False
@@ -250,8 +336,6 @@ async def plan_day_worker(
 async def _auto_drafts_for_day(
     session: AsyncSession, organization_id: UUID, target_date: date
 ) -> list[PostDraft]:
-    from sqlalchemy import select
-
     return list(
         (
             await session.execute(
@@ -265,6 +349,76 @@ async def _auto_drafts_for_day(
         .scalars()
         .all()
     )
+
+
+def _event_local_date(event: LocalEvent, timezone: str) -> date:
+    try:
+        zone = ZoneInfo(timezone)
+    except Exception:
+        zone = ZoneInfo("UTC")
+    value = event.starts_at
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(zone).date()
+
+
+async def _marketing_events_for_day(
+    session: AsyncSession, organization: Organization, target_date: date
+) -> list[LocalEvent]:
+    """Approved events occurring on target day through D+3, sorted closest first."""
+
+    try:
+        zone = ZoneInfo(organization.timezone)
+    except Exception:
+        zone = ZoneInfo("UTC")
+    start = datetime.combine(target_date, datetime.min.time(), tzinfo=zone).astimezone(UTC)
+    end = datetime.combine(
+        target_date + timedelta(days=3), datetime.max.time(), tzinfo=zone
+    ).astimezone(UTC)
+    return list(
+        (
+            await session.execute(
+                select(LocalEvent)
+                .where(
+                    LocalEvent.organization_id == organization.id,
+                    LocalEvent.starts_at >= start,
+                    LocalEvent.starts_at <= end,
+                    LocalEvent.active.is_(True),
+                    LocalEvent.marketing_eligible.is_(True),
+                    LocalEvent.safety_status == EventSafetyStatus.APPROVED,
+                )
+                .order_by(LocalEvent.starts_at, LocalEvent.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+async def _event_draft_history(
+    session: AsyncSession, organization_id: UUID, event_id: UUID
+) -> tuple[set[UUID], list[ProductCategory]]:
+    rows = (
+        await session.execute(
+            select(PostDraft.product_id, Product.category)
+            .join(Product, Product.id == PostDraft.product_id)
+            .where(
+                PostDraft.organization_id == organization_id,
+                PostDraft.automation_key.like(f"event:{event_id}:%"),
+                PostDraft.product_id.is_not(None),
+            )
+            # Campaigns are reserved D0, D-1, D-2, D-3. Preserve that priority order so the last
+            # two entries are the adjacent slots used by the no-three-categories-in-a-row rule.
+            .order_by(PostDraft.target_date.desc(), PostDraft.created_at)
+        )
+    ).tuples()
+    product_ids: set[UUID] = set()
+    categories: list[ProductCategory] = []
+    for product_id, category in rows:
+        if product_id is not None:
+            product_ids.add(product_id)
+        categories.append(category)
+    return product_ids, categories
 
 
 async def _weekly_video_count(

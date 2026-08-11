@@ -98,10 +98,14 @@ class Settings(BaseSettings):
 
     # --- Events -----------------------------------------------------------
     events_provider: str = "none"
+    serpapi_api_key: str | None = None
     ticketmaster_api_key: str | None = None
     eventbrite_api_key: str | None = None
     events_radius_km: int = 40
     events_window_days: int = 30
+    events_refresh_hours: int = Field(default=48, ge=1, le=168)
+    events_search_location: str = "Westford, Massachusetts, United States"
+    events_timezone: str = "America/New_York"
 
     # --- Vertex AI --------------------------------------------------------
     vertex_ai_location: str = "us-central1"
@@ -134,16 +138,26 @@ class Settings(BaseSettings):
     custom_ai_image_model: str = ""
     # Optional encrypted per-organization service account is overlaid here at request time.
     vertex_service_account_json: SecretStr | None = None
-    # Kept behind the same client boundary for later experiments; social-post generation does not
-    # invoke video generation.
+    # Short-form video. `sora-2` is the standard tier and `sora-2-pro` the higher-quality, slower,
+    # dearer one; both answer on the same `/videos` endpoint with the same polling contract.
+    #
+    # Left empty by default deliberately. Video is the slowest and most expensive call the product
+    # makes, so an organization opts in by naming a model rather than discovering one on its bill.
     openai_video_model: str = ""
-    openai_video_size: str = "1280x720"
-    openai_video_seconds: int = Field(default=8, ge=1, le=20)
+    # Vertical, because every destination for this clip is 9:16 — Reels, Stories, TikTok. A landscape
+    # video letterboxed into a Reel throws away two thirds of the frame.
+    openai_video_size: str = "720x1280"
+    # The API accepts a small set of durations rather than a free integer; 4 / 8 / 12 are what
+    # `sora-2` takes, and 8 seconds is the length a single-shot product film actually needs.
+    openai_video_seconds: int = Field(default=8, ge=4, le=12)
     openai_video_poll_interval_seconds: float = Field(default=5.0, ge=0)
     openai_video_poll_timeout_seconds: float = Field(default=600.0, gt=0)
     # A server-side directory, never accepted from an HTTP request. In local OpenAI mode the selected
     # product's SKU/Stock Code is resolved to <identifier>.(png|jpg|jpeg|webp) on demand.
     local_bottle_cutout_dir: str | None = None
+    # Etched onto the store's branding asset inside generated creatives — "WESTFORD WINES AND
+    # SPIRITS EST. 1978". Left empty, the plaque simply carries the store name.
+    store_established_year: str = ""
 
     # --- Publishing -------------------------------------------------------
     meta_api_version: str = "v21.0"

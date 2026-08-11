@@ -57,12 +57,12 @@ variable "auth_access_token_ttl_seconds" {
 
 variable "events_provider" {
   type        = string
-  description = "Local-events provider: ticketmaster, eventbrite, or none."
-  default     = "none"
+  description = "Automated local-events provider: serpapi or none."
+  default     = "serpapi"
 
   validation {
-    condition     = contains(["ticketmaster", "eventbrite", "none"], var.events_provider)
-    error_message = "events_provider must be ticketmaster, eventbrite, or none."
+    condition     = contains(["serpapi", "none"], var.events_provider)
+    error_message = "events_provider must be serpapi or none."
   }
 }
 
@@ -139,8 +139,8 @@ variable "dispatch_schedule" {
 
 variable "events_refresh_schedule" {
   type        = string
-  description = "Cron for the daily local-events refresh."
-  default     = "0 9 * * *"
+  description = "Daily trigger for local events; the API's 48-hour success gate controls SerpApi calls."
+  default     = "0 5 * * *"
 }
 
 variable "token_refresh_schedule" {

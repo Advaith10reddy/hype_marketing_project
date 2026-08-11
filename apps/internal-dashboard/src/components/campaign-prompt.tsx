@@ -20,6 +20,7 @@ import {
   Td,
   Th,
   Thead,
+  Textarea,
 } from "@pourcast/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -28,7 +29,24 @@ import { useApiClient } from "@/lib/api";
 
 import { QueryError } from "./query-error";
 
-const CATEGORIES = ["", "wine", "whiskey", "tequila", "vodka", "beer", "rum", "gin"];
+const CATEGORIES = [
+  "",
+  "wine",
+  "whiskey",
+  "brandy",
+  "tequila",
+  "mezcal",
+  "vodka",
+  "beer",
+  "cider",
+  "rum",
+  "gin",
+  "liqueur",
+  "sake_and_soju",
+  "ready_to_drink",
+  "vermouth",
+  "moonshine",
+];
 const POST_TYPES: readonly (readonly [PostType | "", string])[] = [
   ["", "Auto format"],
   ["single_image", "Single image"],
@@ -112,12 +130,11 @@ export function CampaignPrompt() {
           </div>
 
           <Field label="Brief">
-            <textarea
+            <Textarea
               value={promptText}
               onChange={(event) => setPromptText(event.target.value)}
               rows={4}
               placeholder="A five-post series for Super Bowl weekend featuring bourbon. Focus on game-day pairings and keep it warm rather than salesy."
-              className="block w-full rounded-md border-0 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm ring-1 ring-inset ring-slate-300 focus:ring-2 focus:ring-inset focus:ring-amber-600 dark:bg-slate-900 dark:text-slate-100 dark:ring-slate-700"
             />
           </Field>
 
@@ -128,7 +145,7 @@ export function CampaignPrompt() {
             >
               {CATEGORIES.map((value) => (
                 <option key={value || "any"} value={value}>
-                  {value || "Any category"}
+                  {value ? value.replaceAll("_", " ") : "Any category"}
                 </option>
               ))}
             </Select>
@@ -156,7 +173,7 @@ export function CampaignPrompt() {
       </Card>
 
       <div>
-        <h2 className="mb-3 text-sm font-semibold text-slate-900 dark:text-slate-100">Campaigns</h2>
+        <h2 className="mb-3 text-sm font-semibold text-ink">Campaigns</h2>
         {campaigns.error ? <QueryError error={campaigns.error} what="campaigns" /> : null}
         {campaigns.isPending ? (
           <Skeleton className="h-40 w-full" />
@@ -176,7 +193,7 @@ export function CampaignPrompt() {
                   <tr key={campaign.id}>
                     <Td className="font-medium">{campaign.name}</Td>
                     <Td className="capitalize">{campaign.origin.replace("_", " ")}</Td>
-                    <Td className="whitespace-nowrap text-slate-500">
+                    <Td className="whitespace-nowrap text-ink-muted">
                       {campaign.starts_on} → {campaign.ends_on}
                     </Td>
                     <Td className="capitalize">{campaign.status}</Td>

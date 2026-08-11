@@ -109,19 +109,29 @@ class CreativeDirection(BaseModel):
     concept_title: str = Field(min_length=2, max_length=80)
     poster_copy: PosterCopyTiers
     archetype: Archetype
-    visual_story: str = Field(min_length=10, max_length=500)
+    visual_story: str = Field(min_length=10, max_length=800)
     mood: str = Field(min_length=2, max_length=120)
     palette: list[str] = Field(min_length=3, max_length=5)
-    environment: str = Field(min_length=2, max_length=240)
+    environment: str = Field(min_length=2, max_length=420)
     props: list[str] = Field(default_factory=list, max_length=6)
-    lighting: str = Field(min_length=2, max_length=180)
-    camera: str = Field(min_length=2, max_length=160)
-    composition: str = Field(min_length=2, max_length=180)
+    lighting: str = Field(min_length=2, max_length=340)
+    #: Part one of the scene recipe: the physical surface the bottle actually rests on. Named
+    #: separately from `environment` because it is the single thing that decides whether the render
+    #: reads as a product standing somewhere or as a cutout floating over a backdrop — the contact
+    #: shadow has to land on something specific.
+    surface: str = Field(default="a honed stone ledge", min_length=2, max_length=340)
+    #: What the display typography is physically made of. The headline is rendered as an object in
+    #: the scene, so it needs a material and a way to catch the light like everything else.
+    typography_material: str = Field(
+        default="3D-extruded brushed-gold metal lettering", min_length=2, max_length=340
+    )
+    camera: str = Field(min_length=2, max_length=280)
+    composition: str = Field(min_length=2, max_length=340)
     bottle_placement: Placement
     bottle_scale: float = Field(ge=0.42, le=0.86)
     bottle_rotation_degrees: float = Field(ge=-9, le=9)
     copy_position: CopyPosition
-    typography_style: str = Field(min_length=2, max_length=120)
+    typography_style: str = Field(min_length=2, max_length=260)
     holiday_connection: str = Field(min_length=2, max_length=220)
     category_connection: str = Field(min_length=2, max_length=220)
     avoid: list[str] = Field(default_factory=list, max_length=10)
@@ -138,7 +148,7 @@ class CreativeDirection(BaseModel):
         migrated["poster_copy"] = {
             "tier_1_event_badge": value.get("poster_kicker") or "FEATURED POUR",
             "tier_2_creative_headline": value.get("poster_headline") or "Featured Pour",
-            "tier_3_offer": value.get("poster_offer") or "PRICE IN STORE",
+            "tier_3_offer": value.get("poster_offer") or "AVAILABLE IN STORE",
             "tier_4_product_details": value.get("poster_details") or [],
             "tier_5_cta": value.get("poster_cta") or "Find It In Store",
             "tier_5_store_location": value.get("poster_store_location")
@@ -635,7 +645,7 @@ _FAMILIES: tuple[_Family, ...] = (
         lighting="even graphic light with deliberately simplified shadow",
         props=("repeating dot motif", "stacked colour bars"),
         cta="Stop By Today",
-        categories=_f("beer", "vodka", "other"),
+        categories=_f("beer", "cider", "vodka", "ready_to_drink"),
         occasions=_f("deal", "gameday"),
         tones=_f("vivid", "bright"),
         scale=0.64,
@@ -992,7 +1002,10 @@ def fallback_direction(
                 max_chars=32,
             ).upper(),
             tier_2_creative_headline=_compact_words(
-                f"Meet The {family.title}",
+                # The family titles are already complete headline phrases ("The Table, Reframed").
+                # Prefixing them produced "Meet The Where It Comes From", which then reached the
+                # image model and came back as "Meet The The Table, Reframed".
+                family.title,
                 max_words=7,
                 max_chars=52,
             ),
@@ -1037,10 +1050,52 @@ def creative_director_prompt(*, request_data: dict[str, Any], fallback: Creative
     schema = CreativeDirection.model_json_schema()
     menu = "\n".join(f"- {name}: {summary}" for name, summary in ARCHETYPE_GUIDE.items())
     return (
-        "You are the senior creative director for a licensed alcohol retailer. Study the supplied "
-        "product cutout and return ONE original, production-ready visual direction. Make the scene "
-        "feel specifically designed for this bottle's visible colors, silhouette, category, campaign "
-        "goal, and occasion.\n\n"
+        "You are a Lead Art Director and 3D graphic designer for high-end luxury beverage campaigns. "
+        "Study the supplied product cutout and return ONE original, production-ready visual "
+        "direction for an editorial-grade commercial advertisement. Make the scene feel specifically "
+        "designed for this bottle's visible colors, silhouette, category, campaign goal, and "
+        "occasion.\n\n"
+        "THE ONE RULE THAT MATTERS: ZERO FLAT OVERLAYS. Everything you describe — the bottle, the "
+        "headline, the store's branding — is a PHYSICAL OBJECT standing inside a real 3D space, lit "
+        "by that space's light. Nothing is a sticker laid on top of a backdrop. Every direction you "
+        "write is judged on whether a compositor could place a real bottle into it and have the "
+        "contact shadow land somewhere believable.\n\n"
+        "BUILD THE SCENE FROM FOUR PARTS. Return all four; a direction missing any one of them "
+        "produces a floating cutout:\n"
+        "1. SURFACE — the specific physical thing the bottle rests ON, in `surface`. Name a material "
+        "and a finish: weathered teak, honed carrara, dark walnut with a linen runner, wet slate, a "
+        "polished granite counter. This is what the contact shadow falls on, so it can never be "
+        "vague.\n"
+        "2. CONTEXTUAL PROPS — two or three, in `props`, that anchor the narrative to the occasion. "
+        "Real objects with weight that also cast their own shadows: grilled citrus halves and a "
+        "bucket of ice; roasted chestnuts and dried leaves and a brass opener; oyster shells and sea "
+        "salt. Never floating decoration.\n"
+        "3. ENVIRONMENTAL DEPTH — in `environment`, a rich background thrown into soft focus behind "
+        "the set: string lights over a coastal backyard at dusk, a stone hearth with a live fire, "
+        "warm spotlit display racks in a tasting room. Depth is what stops the frame reading flat.\n"
+        "4. LIGHTING ARCHITECTURE — in `lighting`, one named source with a colour temperature and a "
+        "direction: golden-hour sun raking from camera left, candlelit warmth from below and in "
+        "front, crisp overcast morning light from a window behind. This single choice does more for "
+        "realism than every other field combined.\n\n"
+        "TYPOGRAPHY IS A PHYSICAL OBJECT TOO. In `typography_material`, say what the display "
+        "lettering is MADE of and how it sits in the scene: 3D-extruded brushed-gold metal standing "
+        "in the negative space, letters carved into stone, a mounted brass plaque, hand-stitched "
+        "leather. It catches the same light and casts the same shadows as everything else. Never "
+        "describe it as an overlay, a caption, or a graphic layer.\n\n"
+        "TRANSLATE THE OCCASION INTO A SET, DO NOT DECORATE ONE. Worked examples of the four parts "
+        "answering a context:\n"
+        "- Fourth of July / summer BBQ -> SURFACE: a weathered teak outdoor dining table. PROPS: "
+        "grilled citrus halves, fresh herbs, a galvanised bucket of ice. ENVIRONMENT: an upscale New "
+        "England coastal backyard at dusk under warm string lights, thrown well out of focus. "
+        "LIGHTING: low warm sun from camera right with string lights as practical highlights.\n"
+        "- Thanksgiving / autumn -> SURFACE: dark walnut with a fine linen runner. PROPS: roasted "
+        "chestnuts, dried autumn leaves, a brass wine opener. ENVIRONMENT: a stone hearth with a "
+        "crackling fire behind, softly defocused. LIGHTING: firelight from low camera left, warm and "
+        "flickering, with deep falloff to the right.\n"
+        "- Local tasting / weekend restock -> SURFACE: a polished granite counter. PROPS: a stemmed "
+        "tasting glass turned upside down, a slate tasting card, a cork. ENVIRONMENT: wooden display "
+        "racks of curated bottles under warm spotlights, well out of focus. LIGHTING: tight warm "
+        "spot from directly above and slightly behind.\n\n"
         "CHOOSING THE ARCHETYPE. Work in this order. If theme_signals.occasions is non-empty, pick "
         "the archetype that best serves that occasion — the calendar leads. If it is empty, there is "
         "no occasion in range, so let the bottle lead instead: choose from its category, its "
@@ -1051,21 +1106,45 @@ def creative_director_prompt(*, request_data: dict[str, Any], fallback: Creative
         "The holiday should be expressed through art direction, materials, lighting, or cultural "
         "mood—not generic icons. Do not make product-quality, taste, origin, award, age, discount, "
         "scarcity, or ingredient claims that are absent from the data.\n\n"
+        "MAKE IT LOOK ART-DIRECTED, NOT GENERATED. This frame runs beside real brand advertising and "
+        "some of it runs as paid media, so it has to survive the comparison. The tells of a generated "
+        "image are specific and all of them are bannable:\n"
+        "- Symmetrical, centred, evenly-lit product-on-a-plinth. Light the scene from one direction "
+        "and let the other side fall away.\n"
+        "- Wet-look reflections, floating splashes, drifting embers, bokeh confetti, and glowing "
+        "particles with no source in the scene.\n"
+        "- Rainbow or teal-and-orange gradients. Pick a restrained palette from the pack's own "
+        "colours and hold it.\n"
+        "- Ornate flourishes, marble-and-gold everything, and 'luxury' signifiers standing in for an "
+        "actual idea.\n"
+        "Instead specify what a photographer would specify: one named light source and its quality "
+        "(hard, diffused, raking, backlit), a real surface with real texture, a believable depth of "
+        "field, and one prop that means something for this bottle or this occasion rather than three "
+        "that mean nothing. A single deliberate idea photographs better than a full set.\n\n"
         "POSTER COPY HIERARCHY. Assign every visible copy node to exactly one field inside "
         "poster_copy and return all five tiers:\n"
         "- TIER 1, tier_1_event_badge: 2-4 words, uppercase. Name the supplied holiday, event, "
         "clearance state, or BOTTLE SPOTLIGHT when none exists.\n"
         "- TIER 2, tier_2_creative_headline: the largest text. Write one original, bottle- and "
-        "occasion-specific hook of 3-7 complete words.\n"
-        "- TIER 3, tier_3_offer: reproduce CAMPAIGN DATA.poster_offer exactly. Never calculate or "
-        "invent a discount, former price, bundle, or saving. GUESS THE PRICE must not reveal or hint "
-        "at the real price.\n"
+        "occasion-specific hook of 3-7 complete words. It is the only line most people will read, so "
+        "it has to say something. Banned outright, because every automated alcohol account already "
+        "uses them: 'Elevate Your Evening', 'Cheers To ...', 'Raise A Glass', 'The Perfect Pour', "
+        "'Discover ...', 'Unlock ...', 'Sip In Style', 'Taste The Difference', and any headline that "
+        "would fit an unrelated bottle just as well. If you can swap in a different product name and "
+        "the line still works, it is the wrong line.\n"
+        "- TIER 3, tier_3_offer: reproduce CAMPAIGN DATA.poster_offer exactly. This is an "
+        "availability badge, never a price. Never state, calculate, or invent a price, a discount, a "
+        "former price, a bundle, or a saving — a price on an alcohol creative reads as a direct "
+        "offer to sell, which the platforms prohibit. GUESS THE PRICE must not reveal or hint at the "
+        "real price.\n"
         "- TIER 4, tier_4_product_details: choose zero to two entries verbatim from CAMPAIGN "
         "DATA.verified_product_facts. Do not paraphrase and do not derive facts from the image or "
         "product name.\n"
         "- TIER 5, tier_5_cta, tier_5_store_location, and tier_5_compliance: use a short 2-5 word "
-        "retail CTA, then reproduce CAMPAIGN DATA.store_location and CAMPAIGN DATA.compliance_line "
-        "exactly. The store location is mandatory on every frame.\n"
+        "CTA about availability or discovery ONLY - 'IN STORE NOW', 'ON THE SHELF TODAY', 'LINK IN "
+        "BIO'. Never 'BUY NOW', 'ORDER NOW', 'DM TO ORDER', 'SHOP NOW', or any wording that arranges "
+        "a purchase through the platform. Then reproduce CAMPAIGN DATA.store_location and CAMPAIGN "
+        "DATA.compliance_line exactly. The store location is mandatory on every frame.\n"
         "Every phrase must be complete, must fit its field limits, and must never contain an "
         "ellipsis. Do not ask the image model to draw typography or another bottle, and never place "
         "a person, hand, or face in the scene. Return only a JSON object matching the schema. Hex "

@@ -1,0 +1,157 @@
+/*
+ * The PourCast design tokens — one file, both dashboards.
+ *
+ * Why tokens rather than Tailwind's default palette: the two apps were built from `slate` + `amber`
+ * utilities scattered across forty components, so "make the operator console denser" or "warm the
+ * neutrals up" meant a find-and-replace across both apps and the shared package. Every colour, radius,
+ * and shadow below is a semantic name, so a change lands once and both apps move together.
+ *
+ * The palette is deliberately warm. This is a product for people who sell wine and whiskey: the
+ * neutrals are a touch brown rather than blue-grey, and the accent is copper rather than the stock
+ * amber. It reads as a trade tool for a shop, not as a generic SaaS admin panel.
+ *
+ * Dark mode flips the semantic layer only. Nothing below `@theme inline` needs to know a theme
+ * exists — components reference `bg-surface`, never `bg-white dark:bg-slate-900`.
+ */
+
+@theme inline {
+  /* --- Semantic surfaces, resolved from the runtime variables below ------- */
+  --color-canvas: var(--pc-canvas);
+  --color-surface: var(--pc-surface);
+  --color-surface-raised: var(--pc-surface-raised);
+  --color-surface-sunken: var(--pc-surface-sunken);
+  --color-line: var(--pc-line);
+  --color-line-strong: var(--pc-line-strong);
+
+  --color-ink: var(--pc-ink);
+  --color-ink-muted: var(--pc-ink-muted);
+  --color-ink-subtle: var(--pc-ink-subtle);
+  --color-ink-inverted: var(--pc-ink-inverted);
+
+  /* Copper — the single accent. Used for primary actions and the active nav state, nowhere else. */
+  --color-brand: var(--pc-brand);
+  --color-brand-hover: var(--pc-brand-hover);
+  --color-brand-soft: var(--pc-brand-soft);
+  --color-brand-ink: var(--pc-brand-ink);
+
+  /* Status. `danger` is reserved for compliance blocks and destructive actions — nothing else, so a
+     red badge in this product always means "this cannot be published". */
+  --color-positive: var(--pc-positive);
+  --color-positive-soft: var(--pc-positive-soft);
+  --color-positive-ink: var(--pc-positive-ink);
+  --color-caution: var(--pc-caution);
+  --color-caution-soft: var(--pc-caution-soft);
+  --color-caution-ink: var(--pc-caution-ink);
+  --color-danger: var(--pc-danger);
+  --color-danger-soft: var(--pc-danger-soft);
+  --color-danger-ink: var(--pc-danger-ink);
+  --color-info: var(--pc-info);
+  --color-info-soft: var(--pc-info-soft);
+  --color-info-ink: var(--pc-info-ink);
+
+  --radius-card: 0.875rem;
+  --radius-control: 0.5rem;
+
+  --shadow-card: var(--pc-shadow-card);
+  --shadow-raised: var(--pc-shadow-raised);
+  --shadow-pop: var(--pc-shadow-pop);
+}
+
+:root {
+  color-scheme: light dark;
+
+  --pc-canvas: oklch(98.4% 0.005 75);
+  --pc-surface: oklch(100% 0 0);
+  --pc-surface-raised: oklch(100% 0 0);
+  --pc-surface-sunken: oklch(96.6% 0.007 75);
+  --pc-line: oklch(91.5% 0.007 75);
+  --pc-line-strong: oklch(85% 0.01 75);
+
+  --pc-ink: oklch(24% 0.015 60);
+  --pc-ink-muted: oklch(48% 0.012 60);
+  --pc-ink-subtle: oklch(62% 0.01 60);
+  --pc-ink-inverted: oklch(99% 0 0);
+
+  --pc-brand: oklch(56% 0.13 55);
+  --pc-brand-hover: oklch(50% 0.13 55);
+  --pc-brand-soft: oklch(95.5% 0.03 65);
+  --pc-brand-ink: oklch(42% 0.11 55);
+
+  --pc-positive: oklch(58% 0.13 155);
+  --pc-positive-soft: oklch(95.5% 0.035 155);
+  --pc-positive-ink: oklch(43% 0.11 155);
+  --pc-caution: oklch(72% 0.15 75);
+  --pc-caution-soft: oklch(96.5% 0.045 85);
+  --pc-caution-ink: oklch(47% 0.11 65);
+  --pc-danger: oklch(58% 0.19 25);
+  --pc-danger-soft: oklch(95.5% 0.03 25);
+  --pc-danger-ink: oklch(45% 0.16 25);
+  --pc-info: oklch(58% 0.12 250);
+  --pc-info-soft: oklch(95.5% 0.025 250);
+  --pc-info-ink: oklch(44% 0.11 250);
+
+  /* Shadows are tinted with the warm neutral rather than pure black: a black shadow over a warm
+     canvas reads as grey haze. */
+  --pc-shadow-card: 0 1px 2px oklch(24% 0.015 60 / 0.05), 0 1px 3px oklch(24% 0.015 60 / 0.04);
+  --pc-shadow-raised: 0 2px 4px oklch(24% 0.015 60 / 0.05), 0 8px 20px oklch(24% 0.015 60 / 0.07);
+  --pc-shadow-pop: 0 12px 32px oklch(24% 0.015 60 / 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --pc-canvas: oklch(17% 0.012 60);
+    --pc-surface: oklch(21% 0.013 60);
+    --pc-surface-raised: oklch(24% 0.014 60);
+    --pc-surface-sunken: oklch(14.5% 0.01 60);
+    --pc-line: oklch(30% 0.014 60);
+    --pc-line-strong: oklch(38% 0.016 60);
+
+    --pc-ink: oklch(95% 0.006 75);
+    --pc-ink-muted: oklch(74% 0.012 70);
+    --pc-ink-subtle: oklch(60% 0.012 70);
+    --pc-ink-inverted: oklch(18% 0.012 60);
+
+    --pc-brand: oklch(70% 0.13 60);
+    --pc-brand-hover: oklch(76% 0.13 60);
+    --pc-brand-soft: oklch(30% 0.05 55);
+    --pc-brand-ink: oklch(82% 0.1 65);
+
+    --pc-positive: oklch(70% 0.14 155);
+    --pc-positive-soft: oklch(28% 0.05 155);
+    --pc-positive-ink: oklch(83% 0.12 155);
+    --pc-caution: oklch(78% 0.15 80);
+    --pc-caution-soft: oklch(30% 0.055 75);
+    --pc-caution-ink: oklch(86% 0.12 85);
+    --pc-danger: oklch(68% 0.18 25);
+    --pc-danger-soft: oklch(29% 0.07 25);
+    --pc-danger-ink: oklch(84% 0.12 25);
+    --pc-info: oklch(72% 0.12 250);
+    --pc-info-soft: oklch(28% 0.055 250);
+    --pc-info-ink: oklch(84% 0.09 250);
+
+    --pc-shadow-card: 0 1px 2px oklch(0% 0 0 / 0.4);
+    --pc-shadow-raised: 0 2px 4px oklch(0% 0 0 / 0.35), 0 8px 20px oklch(0% 0 0 / 0.4);
+    --pc-shadow-pop: 0 12px 32px oklch(0% 0 0 / 0.55);
+  }
+}
+
+body {
+  @apply bg-canvas text-ink antialiased;
+}
+
+/* One focus ring for the whole product. Consistency here is an accessibility feature: a keyboard
+   user should never have to work out whether a given control shows focus. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--pc-brand);
+    outline-offset: 2px;
+  }
+}
+
+/* Scrollbars inside dense panels — the default light scrollbar over a dark surface is jarring. */
+@layer utilities {
+  .scrollbar-slim {
+    scrollbar-width: thin;
+    scrollbar-color: var(--pc-line-strong) transparent;
+  }
+}

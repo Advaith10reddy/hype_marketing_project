@@ -21,6 +21,7 @@ from typing import Any
 from uuid import UUID
 
 from app.modules.catalog.models import Product, ProductCategory
+from app.modules.catalog.taxonomy import MARKETABLE_PRODUCT_CATEGORIES
 from app.modules.decisioning.enums import CampaignGoal
 from app.modules.ingestion.metrics import ProductSignals, StockBand
 
@@ -32,7 +33,7 @@ VELOCITY_SATURATION_PER_DAY = Decimal(2)
 
 #: How far ahead a holiday still counts, and how sharply its influence decays.
 HOLIDAY_LOOKAHEAD_DAYS = 10
-EVENT_LOOKAHEAD_DAYS = 7
+EVENT_LOOKAHEAD_DAYS = 3
 
 #: Event categories → the product categories they plausibly lift. Coarse on purpose: a big sports
 #: night sells beer and whiskey, and pretending to more precision than that would be false.
@@ -207,7 +208,11 @@ class HolidayContext:
 class EventContext:
     title: str
     starts_at: date
-    category: str | None
+    # Legacy provider label retained for old decision-run fixtures; production events use the direct
+    # affinities produced by the hard-gated event assessment.
+    category: str | None = None
+    category_affinities: tuple[tuple[ProductCategory, float], ...] = ()
+    event_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,25 +305,15 @@ def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
 
 
 def _is_marketing_eligible(product: Product) -> bool:
+    if product.category not in MARKETABLE_PRODUCT_CATEGORIES:
+        return False
     attributes = product.attributes or {}
     explicit = attributes.get("marketing_eligible")
     if isinstance(explicit, bool):
         return explicit
-    group = str(attributes.get("category_group_name") or "").strip().casefold()
-    if group:
-        return group in {"wine", "beer", "liquor"}
-    source_category = (product.subcategory or "").strip().casefold()
-    if source_category in {"ready to drink", "cider", "front cooler"}:
-        return True
-    excluded_source_categories = {
-        "gen merchandise",
-        "food",
-        "non alcoholic",
-        "deposit",
-        "gift certificate",
-    }
-    # Manually created/test catalogue products do not carry POS classification metadata.
-    return source_category not in excluded_source_categories
+    # Manually created catalogue products do not carry POS classification metadata. Their explicit
+    # canonical family is sufficient; imported products always receive the boolean above.
+    return True
 
 
 def _category_relative_values(
@@ -337,7 +332,9 @@ def _category_relative_values(
         signal = signals.get(product.id)
         if signal is None:
             continue
-        grouped.setdefault(product.category, []).append((product, float(value_for(product, signal))))
+        grouped.setdefault(product.category, []).append(
+            (product, float(value_for(product, signal)))
+        )
 
     relative: dict[UUID, float] = {}
     for entries in grouped.values():
@@ -422,7 +419,11 @@ def _trend_component(signals: ProductSignals) -> tuple[float, str | None]:
 
 
 def _dormancy_component(signals: ProductSignals) -> tuple[float, str | None]:
-    if signals.stock_on_hand is None or signals.stock_on_hand <= 0 or not signals.sales_period_count:
+    if (
+        signals.stock_on_hand is None
+        or signals.stock_on_hand <= 0
+        or not signals.sales_period_count
+    ):
         return 0.0, None
     precision = signals.last_sale_precision_days
     days = signals.days_since_last_sale
@@ -441,7 +442,9 @@ def _new_arrival_component(product: Product, target_date: date) -> tuple[float, 
     created_at = getattr(product, "created_at", None)
     if not isinstance(created_at, datetime):
         return 0.0, None
-    created_date = (created_at.replace(tzinfo=UTC) if created_at.tzinfo is None else created_at).date()
+    created_date = (
+        created_at.replace(tzinfo=UTC) if created_at.tzinfo is None else created_at
+    ).date()
     age_days = (target_date - created_date).days
     if age_days < 0 or age_days > 60:
         return 0.0, None
@@ -484,13 +487,21 @@ def _event_component(product: Product, context: ScoringContext) -> tuple[float, 
         if days_away < 0 or days_away > EVENT_LOOKAHEAD_DAYS:
             continue
 
-        hinted = EVENT_CATEGORY_HINTS.get((event.category or "").strip().lower(), ())
-        if product.category not in hinted:
+        affinities = dict(event.category_affinities)
+        # Backwards compatibility for old stored/manual contexts. The production database query only
+        # admits approved events, which always carry direct affinities.
+        if not affinities:
+            affinities = dict.fromkeys(
+                EVENT_CATEGORY_HINTS.get((event.category or "").strip().lower(), ()), 1.0
+            )
+        affinity = _clamp(float(affinities.get(product.category, 0.0)))
+        if affinity <= 0:
             continue
 
         proximity = 1.0 - (days_away / (EVENT_LOOKAHEAD_DAYS + 1))
-        if proximity > best:
-            best = proximity
+        contribution = proximity * affinity
+        if contribution > best:
+            best = contribution
             when = (
                 "today" if days_away == 0 else f"in {days_away} day{'s' if days_away > 1 else ''}"
             )
@@ -512,7 +523,9 @@ def _recency_multiplier(
         return 1.0, None
 
     days_since = (context.target_date - last).days
-    if days_since <= 0:
+    if days_since < 0:
+        return 1.0, None
+    if days_since == 0:
         return 0.0, "featured today"
 
     # Recovers smoothly over roughly three cooldown periods.
@@ -567,8 +580,9 @@ def score_products(
         normalization_products,
         signals,
         lambda _product, signal: signal.velocity_per_day,
-        lambda _product, signal: float(signal.velocity_per_day)
-        / float(VELOCITY_SATURATION_PER_DAY),
+        lambda _product, signal: (
+            float(signal.velocity_per_day) / float(VELOCITY_SATURATION_PER_DAY)
+        ),
     )
     relative_margin_dollars = _category_relative_values(
         normalization_products,
@@ -586,7 +600,9 @@ def score_products(
             continue
 
         if not _is_marketing_eligible(product):
-            excluded.append(Exclusion(product.id, product.sku, "not eligible for alcohol marketing"))
+            excluded.append(
+                Exclusion(product.id, product.sku, "not eligible for alcohol marketing")
+            )
             continue
 
         product_signals = signals.get(product.id)
@@ -599,13 +615,19 @@ def score_products(
             continue
 
         last = context.last_featured.get(product.id)
-        if last is not None and (context.target_date - last).days < weights.cooldown_days:
+        days_since = (context.target_date - last).days if last is not None else None
+        if days_since is not None and abs(days_since) < weights.cooldown_days:
+            day_word = "day" if abs(days_since) == 1 else "days"
+            timing = (
+                f"featured {days_since} {day_word} ago"
+                if days_since >= 0
+                else f"reserved in {abs(days_since)} {day_word}"
+            )
             excluded.append(
                 Exclusion(
                     product.id,
                     product.sku,
-                    f"featured {(context.target_date - last).days} days ago (cooldown "
-                    f"{weights.cooldown_days}d)",
+                    f"{timing} (cooldown {weights.cooldown_days}d)",
                 )
             )
             continue
@@ -762,11 +784,7 @@ def rank_category_opportunities(result: ScoringResult) -> list[CategoryOpportuni
         score = sum(candidate.score for candidate in top) / len(top)
         confidence_score = sum(candidate.confidence_score for candidate in top) / len(top)
         confidence = (
-            "high"
-            if confidence_score >= 0.75
-            else "medium"
-            if confidence_score >= 0.45
-            else "low"
+            "high" if confidence_score >= 0.75 else "medium" if confidence_score >= 0.45 else "low"
         )
         component_totals: dict[str, float] = {}
         for candidate in top:
@@ -799,17 +817,11 @@ def select_commercial_candidate(
     result: ScoringResult, requested_category: ProductCategory | None = None
 ) -> tuple[Candidate | None, list[CategoryOpportunity]]:
     opportunities = rank_category_opportunities(result)
-    selected_category = requested_category or (
-        opportunities[0].category if opportunities else None
-    )
+    selected_category = requested_category or (opportunities[0].category if opportunities else None)
     if selected_category is None:
         return None, opportunities
     chosen = next(
-        (
-            candidate
-            for candidate in result.candidates
-            if candidate.category is selected_category
-        ),
+        (candidate for candidate in result.candidates if candidate.category is selected_category),
         None,
     )
     return chosen, opportunities

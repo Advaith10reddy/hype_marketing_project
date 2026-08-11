@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.calendars.models import Holiday, LocalEvent, Theme
+from app.modules.calendars.models import EventSafetyStatus, Holiday, LocalEvent, Theme
 from app.modules.catalog.models import Product, ProductCategory
 from app.modules.decisioning.enums import CampaignGoal
 from app.modules.decisioning.models import DecisionRun, DecisionRunStatus
@@ -98,21 +98,43 @@ def _holiday_contexts(holidays: list[Holiday]) -> tuple[HolidayContext, ...]:
     return tuple(contexts)
 
 
-def _event_contexts(events: list[LocalEvent]) -> tuple[EventContext, ...]:
-    return tuple(
-        EventContext(
-            title=event.title,
-            starts_at=event.starts_at.date(),
-            category=event.category,
+def _event_contexts(events: list[LocalEvent], timezone: str = "UTC") -> tuple[EventContext, ...]:
+    try:
+        zone = ZoneInfo(timezone)
+    except Exception:
+        zone = ZoneInfo("UTC")
+    contexts: list[EventContext] = []
+    for event in events:
+        affinities: list[tuple[ProductCategory, float]] = []
+        raw_affinities = (event.relevance or {}).get("affinities") or {}
+        if isinstance(raw_affinities, dict):
+            for category_value, affinity in raw_affinities.items():
+                try:
+                    category = ProductCategory(str(category_value))
+                    score = float(affinity)
+                except (TypeError, ValueError):
+                    continue
+                if score > 0:
+                    affinities.append((category, min(score, 1.0)))
+        starts_at = event.starts_at
+        if starts_at.tzinfo is None:
+            starts_at = starts_at.replace(tzinfo=UTC)
+        contexts.append(
+            EventContext(
+                event_id=event.id,
+                title=event.title,
+                starts_at=starts_at.astimezone(zone).date(),
+                category=event.category,
+                category_affinities=tuple(affinities),
+            )
         )
-        for event in events
-    )
+    return tuple(contexts)
 
 
 async def _last_featured(
     session: AsyncSession, organization_id: uuid.UUID, target_date: date
 ) -> dict[uuid.UUID, date]:
-    """When each product was last featured by an auto draft, for the cooldown."""
+    """Nearest past feature or future reservation for each product's cooldown."""
     since = target_date - timedelta(days=FEATURE_HISTORY_DAYS)
     rows = (
         (
@@ -128,14 +150,21 @@ async def _last_featured(
         .all()
     )
 
-    latest: dict[uuid.UUID, date] = {}
+    nearest: dict[uuid.UUID, date] = {}
     for product_id, featured_on in rows:
         if product_id is None:
             continue
-        current = latest.get(product_id)
-        if current is None or featured_on > current:
-            latest[product_id] = featured_on
-    return latest
+        current = nearest.get(product_id)
+        distance = abs((target_date - featured_on).days)
+        current_distance = abs((target_date - current).days) if current is not None else None
+        if (
+            current is None
+            or current_distance is None
+            or distance < current_distance
+            or (distance == current_distance and featured_on > current)
+        ):
+            nearest[product_id] = featured_on
+    return nearest
 
 
 async def build_context(
@@ -144,6 +173,7 @@ async def build_context(
     target_date: date,
     *,
     focus_category_override: ProductCategory | None = None,
+    event_override: LocalEvent | None = None,
 ) -> tuple[ScoringContext, Theme | None]:
     """Assemble everything the scoring engine needs for one day."""
     theme = await resolve_theme(session, organization.id, target_date, organization.timezone)
@@ -173,21 +203,27 @@ async def build_context(
         if current is None or (current.organization_id is None and holiday.organization_id):
             deduped[key] = holiday
 
-    events = list(
-        (
-            await session.execute(
-                select(LocalEvent)
-                .where(
-                    LocalEvent.organization_id == organization.id,
-                    LocalEvent.starts_at >= datetime.combine(target_date, time.min),
-                    LocalEvent.starts_at <= datetime.combine(horizon, time.max),
+    if event_override is not None:
+        events = [event_override]
+    else:
+        events = list(
+            (
+                await session.execute(
+                    select(LocalEvent)
+                    .where(
+                        LocalEvent.organization_id == organization.id,
+                        LocalEvent.starts_at >= datetime.combine(target_date, time.min),
+                        LocalEvent.starts_at <= datetime.combine(horizon, time.max),
+                        LocalEvent.active.is_(True),
+                        LocalEvent.marketing_eligible.is_(True),
+                        LocalEvent.safety_status == EventSafetyStatus.APPROVED,
+                    )
+                    .order_by(LocalEvent.starts_at)
                 )
-                .order_by(LocalEvent.starts_at)
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
 
     # Phase 6: whatever the system has learned about which categories land. Empty until enough posts
     # have been measured, and bounded when it is not — see `optimization.adjustments`.
@@ -200,7 +236,7 @@ async def build_context(
         # theme. The real theme still reaches copy generation independently.
         theme_label=theme.label if theme and focus_category_override is None else None,
         holidays=_holiday_contexts(list(deduped.values())),
-        events=_event_contexts(events),
+        events=_event_contexts(events, organization.timezone),
         last_featured=await _last_featured(session, organization.id, target_date),
         category_factors=category_factors,
         category_notes=category_notes,
@@ -225,12 +261,18 @@ async def score_catalog(
     weights: ScoringWeights | None = None,
     focus_category_override: ProductCategory | None = None,
     eligible_product_ids: Collection[uuid.UUID] | None = None,
+    excluded_product_ids: Collection[uuid.UUID] | None = None,
+    event_override: LocalEvent | None = None,
     campaign_goal: CampaignGoal = CampaignGoal.AUTO,
 ) -> tuple[ScoringResult, ScoringContext, Theme | None]:
     """Score every active product for a target date."""
     weights = weights or await load_weights(session, organization.id)
     context, theme = await build_context(
-        session, organization, target_date, focus_category_override=focus_category_override
+        session,
+        organization,
+        target_date,
+        focus_category_override=focus_category_override,
+        event_override=event_override,
     )
 
     product_conditions = [
@@ -239,17 +281,28 @@ async def score_catalog(
     ]
     if eligible_product_ids is not None:
         product_conditions.append(Product.id.in_(eligible_product_ids))
+    if excluded_product_ids:
+        product_conditions.append(Product.id.not_in(excluded_product_ids))
     if focus_category_override is not None:
         product_conditions.append(Product.category == focus_category_override)
+    if event_override is not None:
+        allowed_categories: list[ProductCategory] = []
+        raw_affinities = (event_override.relevance or {}).get("affinities") or {}
+        if isinstance(raw_affinities, dict):
+            for value, affinity in raw_affinities.items():
+                try:
+                    if float(affinity) > 0:
+                        allowed_categories.append(ProductCategory(str(value)))
+                except (TypeError, ValueError):
+                    continue
+        # Fail closed: an event without validated affinities can never select an unrelated product.
+        if allowed_categories:
+            product_conditions.append(Product.category.in_(allowed_categories))
+        else:
+            product_conditions.append(Product.id.is_(None))
 
     products = list(
-        (
-            await session.execute(
-                select(Product).where(*product_conditions)
-            )
-        )
-        .scalars()
-        .all()
+        (await session.execute(select(Product).where(*product_conditions))).scalars().all()
     )
 
     signals = await product_signals(
@@ -272,7 +325,12 @@ async def run_decision(
     *,
     weights: ScoringWeights | None = None,
     eligible_product_ids: Collection[uuid.UUID] | None = None,
+    excluded_product_ids: Collection[uuid.UUID] | None = None,
     focus_category_override: ProductCategory | None = None,
+    event_override: LocalEvent | None = None,
+    event_category_usage: dict[ProductCategory, int] | None = None,
+    event_category_history: tuple[ProductCategory, ...] = (),
+    minimum_candidates: int = 1,
     campaign_goal: CampaignGoal = CampaignGoal.AUTO,
 ) -> tuple[DecisionRun, Candidate | None]:
     """Score the catalogue, pick a bottle, and record why — persisted whether or not it succeeded."""
@@ -284,12 +342,65 @@ async def run_decision(
         weights=weights,
         focus_category_override=focus_category_override,
         eligible_product_ids=eligible_product_ids,
+        excluded_product_ids=excluded_product_ids,
+        event_override=event_override,
         campaign_goal=campaign_goal,
     )
 
-    chosen, category_opportunities = select_commercial_candidate(
-        result, requested_category=focus_category_override
-    )
+    category_opportunities = select_commercial_candidate(result)[1]
+    if event_override is not None and len(result.candidates) >= max(minimum_candidates, 1):
+        event_context = context.events[0] if context.events else None
+        days_away = (
+            (event_context.starts_at - target_date).days if event_context is not None else -1
+        )
+        if days_away == 0:
+            # Event day gets the strongest remaining SKU, subject to the no-three-categories-in-a-row
+            # diversity rule when an alternative approved category exists.
+            candidates = result.candidates
+            if (
+                len(event_category_history) >= 2
+                and event_category_history[-1] is event_category_history[-2]
+            ):
+                candidate_alternatives = [
+                    candidate
+                    for candidate in candidates
+                    if candidate.category is not event_category_history[-1]
+                ]
+                if candidate_alternatives:
+                    candidates = candidate_alternatives
+            chosen = candidates[0] if candidates else None
+        else:
+            usage = event_category_usage or {}
+            choices = list(category_opportunities)
+            if (
+                len(event_category_history) >= 2
+                and event_category_history[-1] is event_category_history[-2]
+            ):
+                category_alternatives = [
+                    item for item in choices if item.category is not event_category_history[-1]
+                ]
+                if category_alternatives:
+                    choices = category_alternatives
+            selected_opportunity = min(
+                choices,
+                key=lambda item: (usage.get(item.category, 0), -item.score, item.category.value),
+                default=None,
+            )
+            chosen = next(
+                (
+                    candidate
+                    for candidate in result.candidates
+                    if selected_opportunity is not None
+                    and candidate.category is selected_opportunity.category
+                ),
+                None,
+            )
+    elif event_override is not None:
+        chosen = None
+    else:
+        chosen, category_opportunities = select_commercial_candidate(
+            result, requested_category=focus_category_override
+        )
     selected_category = chosen.category if chosen is not None else focus_category_override
     selected_category_opportunity = next(
         (
@@ -310,10 +421,14 @@ async def run_decision(
         ),
         "selected_category": selected_category.value if selected_category is not None else None,
         "focus_category": selected_category.value if selected_category is not None else None,
-        "category_selection_mode": "manual" if focus_category_override is not None else "auto",
-        "category_opportunities": [
-            opportunity.as_dict() for opportunity in category_opportunities
-        ],
+        "category_selection_mode": (
+            "event"
+            if event_override is not None
+            else "manual"
+            if focus_category_override is not None
+            else "auto"
+        ),
+        "category_opportunities": [opportunity.as_dict() for opportunity in category_opportunities],
         "decision_confidence": (
             selected_category_opportunity.confidence
             if selected_category_opportunity is not None
@@ -326,6 +441,8 @@ async def run_decision(
         ),
         "holidays": [holiday.name for holiday in context.holidays],
         "events": [event.title for event in context.events],
+        "event_id": str(event_override.id) if event_override is not None else None,
+        "event_minimum_candidate_pool": minimum_candidates if event_override is not None else None,
         "candidates": [candidate.as_dict() for candidate in result.candidates[:STORED_CANDIDATES]],
         "excluded": [exclusion.as_dict() for exclusion in result.excluded[:STORED_CANDIDATES]],
         "considered": len(result.candidates),
@@ -349,7 +466,12 @@ async def run_decision(
                 manually_selected=focus_category_override is not None,
             )
             if chosen
-            else _no_candidate_rationale(result)
+            else (
+                f"Event campaign needs {minimum_candidates} distinct eligible SKUs, but only "
+                f"{len(result.candidates)} remain after stock and 21-day cooldown rules."
+                if event_override is not None and len(result.candidates) < minimum_candidates
+                else _no_candidate_rationale(result)
+            )
         ),
         status=DecisionRunStatus.SUCCESS if chosen else DecisionRunStatus.NO_CANDIDATES,
     )

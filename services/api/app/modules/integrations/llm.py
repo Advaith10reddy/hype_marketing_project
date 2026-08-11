@@ -416,9 +416,7 @@ class GeminiAPILLMClient(LLMClient):
                     )
                 else:
                     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
-                        response = await client.post(
-                            self._endpoint, json=payload, headers=headers
-                        )
+                        response = await client.post(self._endpoint, json=payload, headers=headers)
                 if call is not None:
                     call.response_status = response.status_code
                 if response.status_code >= 400:

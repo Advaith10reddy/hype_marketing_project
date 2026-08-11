@@ -82,14 +82,14 @@ export function AttributionPanel() {
             {promo.isPending ? (
               <Skeleton className="h-32 w-full" />
             ) : promo.data && promo.data.length > 0 ? (
-              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+              <ul className="divide-y divide-line">
                 {promo.data.map((entry) => (
                   <li
                     key={entry.promo_code_id}
                     className="flex items-baseline justify-between gap-2 py-2.5"
                   >
                     <span className="font-mono text-sm">{entry.code}</span>
-                    <span className="text-sm text-slate-600 dark:text-slate-400">
+                    <span className="text-sm text-ink-muted">
                       {entry.redemptions} redemption{entry.redemptions === 1 ? "" : "s"}
                       {Number(entry.revenue) > 0 ? ` · $${Number(entry.revenue).toFixed(2)}` : ""}
                     </span>
@@ -115,14 +115,14 @@ export function AttributionPanel() {
             {links.isPending ? (
               <Skeleton className="h-32 w-full" />
             ) : links.data && links.data.length > 0 ? (
-              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+              <ul className="divide-y divide-line">
                 {links.data.map((entry) => (
                   <li
                     key={entry.short_code}
                     className="flex items-baseline justify-between gap-2 py-2.5"
                   >
                     <span className="font-mono text-sm">{entry.short_code}</span>
-                    <span className="text-sm text-slate-600 dark:text-slate-400">
+                    <span className="text-sm text-ink-muted">
                       {entry.clicks} click{entry.clicks === 1 ? "" : "s"}
                     </span>
                   </li>
@@ -149,23 +149,21 @@ export function AttributionPanel() {
           {correlation.isPending ? (
             <Skeleton className="h-48 w-full" />
           ) : correlation.data && correlation.data.length > 0 ? (
-            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            <ul className="divide-y divide-line">
               {correlation.data.map((entry) => (
                 <li key={`${entry.product_id}-${entry.posted_on}`} className="py-3">
                   <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="font-medium text-slate-900 dark:text-slate-100">
-                      {entry.product_name}
-                    </span>
-                    <span className="text-xs text-slate-500">posted {entry.posted_on}</span>
+                    <span className="font-medium text-ink">{entry.product_name}</span>
+                    <span className="text-xs text-ink-muted">posted {entry.posted_on}</span>
                     <Badge tone={CONFIDENCE_TONE[entry.confidence as keyof typeof CONFIDENCE_TONE]}>
                       {entry.confidence === "none"
                         ? "not enough data"
                         : `${entry.confidence} confidence`}
                     </Badge>
                   </div>
-                  <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">{entry.summary}</p>
+                  <p className="mt-1 text-sm text-ink">{entry.summary}</p>
                   {entry.caveats.length > 0 ? (
-                    <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-slate-500">
+                    <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-ink-muted">
                       {entry.caveats.map((caveat) => (
                         <li key={caveat}>{caveat}</li>
                       ))}

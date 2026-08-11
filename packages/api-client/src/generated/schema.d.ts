@@ -489,7 +489,7 @@ export interface paths {
         put?: never;
         /**
          * Pull the latest local events now
-         * @description Also runs daily from Cloud Scheduler. Deduped on (source, external_id).
+         * @description SerpApi refreshes at most every 48 hours; results are safety-filtered and deduplicated.
          */
         post: operations["refresh_events_events_refresh_post"];
         delete?: never;
@@ -1496,8 +1496,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Daily local-events refresh
-         * @description Pulls a rolling window of nearby events for every active organization and upserts them, deduped on (source, external_id). Safe to run repeatedly.
+         * 48-hour local-events refresh
+         * @description Pulls SerpApi Google Events for every active organization at most once per 48 hours, then hard-filters child-oriented events and deduplicates approved occurrences.
          */
         post: operations["refresh_events_worker_workers_refresh_events_post"];
         delete?: never;
@@ -2301,22 +2301,42 @@ export interface components {
         EventRefreshResult: {
             /** Created */
             created: number;
+            /**
+             * Deduplicated
+             * @default 0
+             */
+            deduplicated: number;
             /** Fetched */
             fetched: number;
             /** Message */
             message?: string | null;
             /** Provider */
             provider: string;
+            /**
+             * Rejected
+             * @default 0
+             */
+            rejected: number;
+            /**
+             * Skipped
+             * @default false
+             */
+            skipped: boolean;
             /** Updated */
             updated: number;
             /** Window Days */
             window_days: number;
         };
         /**
+         * EventSafetyStatus
+         * @enum {string}
+         */
+        EventSafetyStatus: "approved" | "rejected" | "manual_review";
+        /**
          * EventSource
          * @enum {string}
          */
-        EventSource: "ticketmaster" | "eventbrite" | "manual";
+        EventSource: "serpapi" | "ticketmaster" | "eventbrite" | "manual";
         /** EventsRefreshResponse */
         EventsRefreshResponse: {
             /** Organizations */
@@ -2561,6 +2581,8 @@ export interface components {
         };
         /** LocalEventRead */
         LocalEventRead: {
+            /** Active */
+            active: boolean;
             /** Category */
             category: string | null;
             /** Distance Km */
@@ -2574,11 +2596,18 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Marketing Eligible */
+            marketing_eligible: boolean;
             /**
              * Organization Id
              * Format: uuid
              */
             organization_id: string;
+            /** Relevance */
+            relevance: {
+                [key: string]: unknown;
+            };
+            safety_status: components["schemas"]["EventSafetyStatus"];
             source: components["schemas"]["EventSource"];
             /**
              * Starts At
@@ -3006,7 +3035,7 @@ export interface components {
          * ProductCategory
          * @enum {string}
          */
-        ProductCategory: "wine" | "whiskey" | "tequila" | "vodka" | "beer" | "rum" | "gin" | "other";
+        ProductCategory: "wine" | "whiskey" | "brandy" | "tequila" | "mezcal" | "vodka" | "beer" | "cider" | "rum" | "gin" | "liqueur" | "sake_and_soju" | "ready_to_drink" | "vermouth" | "moonshine" | "non_alcoholic" | "unclassified";
         /** ProductCreate */
         ProductCreate: {
             /** Abv */

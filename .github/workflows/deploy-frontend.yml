@@ -58,14 +58,21 @@ jobs:
       - name: Install Vercel CLI
         run: npm install --global vercel@latest
 
+      # Every Vercel step runs from the app's own directory. `matrix.root` was previously
+      # declared and never used, so both matrix legs pulled, built, and deployed from the repo
+      # root and differed only by project id — which only works if each Vercel project happens
+      # to have its Root Directory set in the dashboard, and silently builds the wrong app if not.
       - name: Pull Vercel project settings
+        working-directory: ${{ matrix.root }}
         run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
 
       - name: Build ${{ matrix.name }}
+        working-directory: ${{ matrix.root }}
         run: vercel build --prod --token="$VERCEL_TOKEN"
 
       - name: Deploy ${{ matrix.name }}
         id: deploy
+        working-directory: ${{ matrix.root }}
         run: |
           DEPLOYMENT_URL=$(vercel deploy --prebuilt --prod --yes --no-wait --archive=tgz --token="$VERCEL_TOKEN")
           echo "deployment_url=$DEPLOYMENT_URL" >> "$GITHUB_OUTPUT"

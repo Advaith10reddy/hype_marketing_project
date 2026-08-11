@@ -1,12 +1,10 @@
 @import "tailwindcss";
 
+/* The design tokens both consoles share. Every colour, radius, and shadow used by a component in
+   `@pourcast/ui` resolves from here, so the two apps cannot drift apart visually.
+   Both @import rules stay at the top of the file: CSS requires it, and a bundler that tolerates a
+   later one today will stop tolerating it at the worst moment. */
+@import "../../../../packages/ui/src/styles/theme.css";
+
 /* Tailwind v4 scans sources it can see; the shared package lives outside this app's tree. */
 @source "../../../../packages/ui/src";
-
-:root {
-  color-scheme: light dark;
-}
-
-body {
-  @apply antialiased;
-}

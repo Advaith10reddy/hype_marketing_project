@@ -8,10 +8,19 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import IngestionStatus, InventorySnapshot, Organization, Product, SalesRecord
+from app.models import (
+    IngestionStatus,
+    InventorySnapshot,
+    Organization,
+    Product,
+    ProductCategory,
+    SalesRecord,
+)
+from app.modules.catalog.taxonomy import classify_pos_category
 from app.modules.ingestion.adapters import LightspeedAdapter, SquareAdapter
 from app.modules.ingestion.service import delete_run, ingest_inventory, ingest_sales
 from tests.factories import add_sales, csv_bytes, make_product
@@ -21,6 +30,44 @@ INVENTORY_CSV = csv_bytes(
     "SKU-1,42,2026-08-01",
     "SKU-2,7,2026-08-01",
 )
+
+
+@pytest.mark.parametrize(
+    ("group", "name", "expected", "eligible"),
+    [
+        ("LIQUOR", "BOURBON", ProductCategory.WHISKEY, True),
+        ("LIQUOR", "SINGLE MALT SCOTCH", ProductCategory.WHISKEY, True),
+        ("LIQUOR", "BRANDY", ProductCategory.BRANDY, True),
+        ("LIQUOR", "VODKA", ProductCategory.VODKA, True),
+        ("LIQUOR", "TEQUILA", ProductCategory.TEQUILA, True),
+        ("LIQUOR", "MEZCAL", ProductCategory.MEZCAL, True),
+        ("LIQUOR", "Sake & Soju", ProductCategory.SAKE_AND_SOJU, True),
+        ("LIQUOR", "Vermouth", ProductCategory.VERMOUTH, True),
+        ("LIQUOR", "Moonshine", ProductCategory.MOONSHINE, True),
+        ("LIQUOR", "LIQUEURES & CORDIALS", ProductCategory.LIQUEUR, True),
+        ("LIQUOR", "PREMIXED DRINKS", ProductCategory.READY_TO_DRINK, True),
+        ("WINE", "CABERNET SAUVIGNON", ProductCategory.WINE, True),
+        ("BEER", "DOMESTIC BEER", ProductCategory.BEER, True),
+        (None, "CIDER", ProductCategory.CIDER, True),
+        (None, "FRONT COOLER", ProductCategory.READY_TO_DRINK, True),
+        ("WINE", "NON-ALCOHOLIC WINE", ProductCategory.NON_ALCOHOLIC, False),
+        ("LIQUOR", "ALLOCATED", ProductCategory.UNCLASSIFIED, False),
+        ("LIQUOR", "MINIATURES", ProductCategory.UNCLASSIFIED, False),
+        ("MISC", "VODKA", ProductCategory.UNCLASSIFIED, False),
+        ("GROCERY", "MIXERS", ProductCategory.UNCLASSIFIED, False),
+        ("CIGARETTES", "CIGARETTES", ProductCategory.UNCLASSIFIED, False),
+    ],
+)
+def test_pos_category_mapping_uses_group_and_detailed_name(
+    group: str | None,
+    name: str,
+    expected: ProductCategory,
+    eligible: bool,
+) -> None:
+    result = classify_pos_category(category_group_name=group, category_name=name)
+
+    assert result.category is expected
+    assert result.marketing_eligible is eligible
 
 
 async def test_inventory_upload_creates_snapshots_and_a_run(
@@ -161,10 +208,33 @@ async def test_pos_inventory_creates_products_and_ignores_negative_quantity_comp
     assert product.subcategory == "CABERNET SAUVIGNON"
     assert product.size_ml == 750
     assert product.attributes["stock_codes"] == ["SC-100", "OLD-100"]
+    assert product.attributes["source_category_name"] == "CABERNET SAUVIGNON"
+    assert product.attributes["source_category_group_name"] == "WINE"
+    assert product.attributes["marketing_eligible"] is True
 
     snapshot = (await session.execute(select(InventorySnapshot))).scalar_one()
     assert snapshot.product_id == product.id
     assert snapshot.stock_on_hand == 14
+
+
+async def test_pos_inventory_maps_detailed_spirit_to_family_and_preserves_source_columns(
+    session: AsyncSession, organization: Organization
+) -> None:
+    await ingest_inventory(
+        session,
+        organization_id=organization.id,
+        raw=csv_bytes(
+            "SKU,Name,Category Name,Category Group Name,Qty On Hand",
+            "SKU-B,Small Batch Bourbon,BOURBON,LIQUOR,8",
+        ),
+    )
+
+    product = (await session.execute(select(Product).where(Product.sku == "SKU-B"))).scalar_one()
+    assert product.category is ProductCategory.WHISKEY
+    assert product.subcategory == "BOURBON"
+    assert product.attributes["source_category_name"] == "BOURBON"
+    assert product.attributes["source_category_group_name"] == "LIQUOR"
+    assert product.attributes["marketing_eligible"] is True
 
 
 async def test_sales_upload_creates_records(
@@ -376,9 +446,13 @@ async def test_deleting_an_import_removes_its_data_but_keeps_products(
     assert deleted_inventory.sales_records == 0
     assert deleted_sales.inventory_snapshots == 0
     assert deleted_sales.sales_records == 1
-    assert (await session.execute(select(func.count()).select_from(InventorySnapshot))).scalar_one() == 0
+    assert (
+        await session.execute(select(func.count()).select_from(InventorySnapshot))
+    ).scalar_one() == 0
     assert (await session.execute(select(func.count()).select_from(SalesRecord))).scalar_one() == 0
-    assert (await session.execute(select(Product).where(Product.id == product.id))).scalar_one().id == product.id
+    assert (
+        await session.execute(select(Product).where(Product.id == product.id))
+    ).scalar_one().id == product.id
 
 
 async def service_list_runs(session: AsyncSession, organization: Organization):  # type: ignore[no-untyped-def]

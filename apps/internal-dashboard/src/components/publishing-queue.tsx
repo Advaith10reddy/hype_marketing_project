@@ -95,7 +95,7 @@ export function PublishingQueue() {
               {accounts.data.map((account) => (
                 <div
                   key={account.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 p-3 dark:border-slate-800"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-control border border-line p-3"
                 >
                   <div>
                     <p className="font-medium capitalize">
@@ -117,9 +117,7 @@ export function PublishingQueue() {
                       ) : null}
                     </div>
                     {account.status_detail ? (
-                      <p className="mt-1 text-xs text-red-700 dark:text-red-400">
-                        {account.status_detail}
-                      </p>
+                      <p className="mt-1 text-xs text-danger-ink">{account.status_detail}</p>
                     ) : null}
                   </div>
                   <Button
@@ -147,9 +145,7 @@ export function PublishingQueue() {
       </Card>
 
       <div>
-        <h2 className="mb-3 text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Publishing queue
-        </h2>
+        <h2 className="mb-3 text-sm font-semibold text-ink">Publishing queue</h2>
         {jobs.error ? <QueryError error={jobs.error} what="the publishing queue" /> : null}
         {jobs.isPending ? (
           <Skeleton className="h-64 w-full" />
@@ -200,7 +196,7 @@ function JobRow({
 
   return (
     <tr>
-      <Td className="whitespace-nowrap text-slate-500">
+      <Td className="whitespace-nowrap text-ink-muted">
         {new Date(job.scheduled_for).toLocaleString()}
       </Td>
       <Td className="capitalize">{job.platform}</Td>
@@ -216,12 +212,12 @@ function JobRow({
             href={job.permalink}
             target="_blank"
             rel="noreferrer"
-            className="text-amber-700 underline underline-offset-2 dark:text-amber-500"
+            className="text-brand-ink underline underline-offset-2"
           >
             View post
           </a>
         ) : (
-          <span className="text-slate-500">{error?.message ?? error?.note ?? "—"}</span>
+          <span className="text-ink-muted">{error?.message ?? error?.note ?? "—"}</span>
         )}
       </Td>
       <Td>

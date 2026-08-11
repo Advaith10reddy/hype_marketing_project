@@ -14,8 +14,8 @@ const ROLE_LABELS: Record<string, string> = {
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-2 py-2">
-      <dt className="text-sm text-slate-500 dark:text-slate-400">{label}</dt>
-      <dd className="font-mono text-sm text-slate-900 dark:text-slate-100">{value}</dd>
+      <dt className="text-sm text-ink-muted ">{label}</dt>
+      <dd className="font-mono text-sm text-ink ">{value}</dd>
     </div>
   );
 }
@@ -34,7 +34,7 @@ export function PrincipalCard({ principal }: { principal: MeResponse }) {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <dl className="divide-y divide-slate-100 dark:divide-slate-800">
+        <dl className="divide-y divide-line ">
           <Row label="Email" value={principal.email} />
           <Row
             label="Role"

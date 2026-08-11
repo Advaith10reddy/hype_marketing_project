@@ -23,7 +23,25 @@ import { useApiClient } from "@/lib/api";
 
 import { QueryError } from "./query-error";
 
-const CATEGORIES = ["wine", "whiskey", "tequila", "vodka", "beer", "rum", "gin", "other"];
+const CATEGORIES = [
+  "wine",
+  "whiskey",
+  "brandy",
+  "tequila",
+  "mezcal",
+  "vodka",
+  "beer",
+  "cider",
+  "rum",
+  "gin",
+  "liqueur",
+  "sake_and_soju",
+  "ready_to_drink",
+  "vermouth",
+  "moonshine",
+  "non_alcoholic",
+  "unclassified",
+];
 const STOCK_BANDS = ["out", "low", "healthy", "overstocked", "unknown"];
 const MOVER_CLASSES = ["fast", "steady", "slow", "dead"];
 
@@ -82,7 +100,7 @@ export function ProductsTable() {
             <option value="">All categories</option>
             {CATEGORIES.map((value) => (
               <option key={value} value={value}>
-                {value}
+                {value.replaceAll("_", " ")}
               </option>
             ))}
           </Select>
@@ -115,7 +133,7 @@ export function ProductsTable() {
         <Skeleton className="h-64 w-full" />
       ) : data && data.items.length > 0 ? (
         <>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
+          <p className="text-sm text-ink-muted">
             {data.total} product{data.total === 1 ? "" : "s"}
           </p>
           <TableWrap>
@@ -156,10 +174,10 @@ function ProductRow({ product }: { product: ProductListItem }) {
   const { signals } = product;
 
   return (
-    <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+    <tr className="hover:bg-surface-sunken/40">
       <Td>
-        <div className="font-medium text-slate-900 dark:text-slate-100">{product.name}</div>
-        <div className="text-xs text-slate-500">
+        <div className="font-medium text-ink">{product.name}</div>
+        <div className="text-xs text-ink-muted">
           {product.sku}
           {product.brand ? ` · ${product.brand}` : ""}
         </div>
@@ -169,7 +187,7 @@ function ProductRow({ product }: { product: ProductListItem }) {
       <Td className="text-right tabular-nums">
         {money(product.margin)}
         {product.margin_pct ? (
-          <span className="ml-1 text-xs text-slate-500">
+          <span className="ml-1 text-xs text-ink-muted">
             ({Number(product.margin_pct).toFixed(0)}%)
           </span>
         ) : null}
@@ -182,7 +200,7 @@ function ProductRow({ product }: { product: ProductListItem }) {
       </Td>
       <Td>
         <Badge tone={MOVER_TONE[signals.mover_class]}>{signals.mover_class}</Badge>
-        <div className="mt-1 text-xs text-slate-500">
+        <div className="mt-1 text-xs text-ink-muted">
           {Number(signals.velocity_per_day).toFixed(2)}/day
         </div>
       </Td>

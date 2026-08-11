@@ -15,7 +15,7 @@ Build the ingestion and catalog layer. After this phase, the system knows the st
 3. `PosAdapter` interface (CSV adapter implemented; concrete POS adapters stubbed for later).
 4. Themes (day-of-week map) seeded and editable.
 5. Holidays seeded (US + drinking-adjacent).
-6. Local events integration (Ticketmaster/Eventbrite) with a daily refresh.
+6. Local events integration (SerpApi Google Events) with a 48-hour refresh and hard safety gate.
 7. Media asset library: upload to CDN, record source + rights status, associate with products.
 8. Internal dashboard screens to view/manage all of the above.
 
@@ -37,7 +37,9 @@ Build the ingestion and catalog layer. After this phase, the system knows the st
 ### Calendars (`modules/calendars`)
 10. **Themes:** seed the day-of-week map from `00-PROJECT-OVERVIEW.md`; CRUD so the client can edit labels, focus category, default post/engagement type.
 11. **Holidays:** seed US federal + drinking-adjacent holidays with `relevance` mappings; endpoint to list upcoming holidays in a window.
-12. **Local events:** `EventsAdapter` (Ticketmaster and/or Eventbrite) keyed to the org's city/geo; normalize into `local_events`; a Cloud Scheduler daily job refreshes a rolling window; dedupe on `external_id`.
+12. **Local events:** `EventsAdapter` (SerpApi Google Events) scoped to Westford; normalize only
+    safety-approved, alcohol-relevant events into `local_events`; use a daily scheduler trigger with a
+    48-hour success gate; dedupe occurrences by a stable fingerprint.
 
 ### Assets (`modules/assets`)
 13. Upload flow: accept an image/video → store to GCS bucket → generate CDN URL + thumbnail → create `assets` row with `source` and `rights_status`.
@@ -62,7 +64,8 @@ Build the ingestion and catalog layer. After this phase, the system knows the st
 - `GET/POST /assets`, `PATCH /assets/{id}` (rights status), `POST /assets/upload`
 
 ## Env vars introduced
-- `EVENTS_PROVIDER`, `TICKETMASTER_API_KEY` and/or `EVENTBRITE_API_KEY`.
+- `EVENTS_PROVIDER=serpapi`, `SERPAPI_API_KEY`, `EVENTS_REFRESH_HOURS`,
+  `EVENTS_SEARCH_LOCATION`, and `EVENTS_TIMEZONE`.
 - Confirms `MEDIA_BUCKET`, CDN base URL from Phase 0.
 
 ## Acceptance criteria

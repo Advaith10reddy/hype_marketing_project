@@ -57,7 +57,7 @@ export function CompliancePanel({ report }: { report: unknown }) {
       ) : null}
 
       <details className="text-sm">
-        <summary className="cursor-pointer text-slate-500 hover:text-slate-700 dark:hover:text-slate-300">
+        <summary className="cursor-pointer text-ink-muted hover:text-ink">
           {passing.length} checks passing
         </summary>
         <ul className="mt-2 flex flex-wrap gap-1.5">
@@ -80,10 +80,7 @@ function CheckLine({ check }: { check: ComplianceCheck }) {
       {check.matched && check.matched.length > 0 ? (
         <span className="mt-1 flex flex-wrap gap-1">
           {check.matched.map((term) => (
-            <code
-              key={term}
-              className="rounded bg-white/60 px-1.5 py-0.5 font-mono text-xs dark:bg-black/20"
-            >
+            <code key={term} className="rounded bg-surface/60 px-1.5 py-0.5 font-mono text-xs">
               {term}
             </code>
           ))}

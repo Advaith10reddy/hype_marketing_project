@@ -14,7 +14,7 @@ locals {
 
   placeholder_secrets = {
     "database-url"           = "Supabase pooled asyncpg DATABASE_URL"
-    "events-api-key"         = "Ticketmaster/Eventbrite key from the client's billing account"
+    "events-api-key"         = "SerpApi key from the client's billing account"
     "renderer-api-key"       = "Optional creative renderer key"
     "meta-system-user-token" = "Meta System User token from the client's Business Manager"
     "tiktok-client-secret"   = "TikTok app client secret from the client's developer account"

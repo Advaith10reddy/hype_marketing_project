@@ -28,7 +28,23 @@ import { useApiClient } from "@/lib/api";
 
 import { QueryError } from "./query-error";
 
-const CATEGORIES = ["wine", "whiskey", "tequila", "vodka", "beer", "rum", "gin", "other"];
+const CATEGORIES = [
+  "wine",
+  "whiskey",
+  "brandy",
+  "tequila",
+  "mezcal",
+  "vodka",
+  "beer",
+  "cider",
+  "rum",
+  "gin",
+  "liqueur",
+  "sake_and_soju",
+  "ready_to_drink",
+  "vermouth",
+  "moonshine",
+];
 const POST_TYPES = ["single_image", "carousel", "reel", "video", "story"];
 const ENGAGEMENT_TYPES = ["none", "caption_poll", "guess_price", "choose_this", "quiz"];
 
@@ -115,9 +131,7 @@ function ThemeRow({
 
   return (
     <tr>
-      <Td className="font-medium text-slate-700 dark:text-slate-300">
-        {WEEKDAY_NAMES[theme.day_of_week]}
-      </Td>
+      <Td className="font-medium text-ink">{WEEKDAY_NAMES[theme.day_of_week]}</Td>
       <Td>
         <Input value={label} onChange={(event) => setLabel(event.target.value)} />
       </Td>
@@ -126,7 +140,7 @@ function ThemeRow({
           <option value="">Any</option>
           {CATEGORIES.map((value) => (
             <option key={value} value={value}>
-              {value}
+              {value.replaceAll("_", " ")}
             </option>
           ))}
         </Select>

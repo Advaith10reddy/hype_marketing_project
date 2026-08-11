@@ -59,7 +59,7 @@ function SignInForm() {
     <main className="flex min-h-screen items-center justify-center p-6">
       <Card className="w-full max-w-md">
         <CardHeader>
-          <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-500">
+          <p className="text-xs font-semibold uppercase tracking-wider text-brand-ink">
             Your results
           </p>
           <CardTitle>Sign in to PourCast</CardTitle>
@@ -101,7 +101,7 @@ function SignInForm() {
               {submitting ? "Signing in…" : "Sign in"}
             </Button>
 
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-ink-muted">
               Accounts are provisioned by an administrator. If you cannot sign in, ask them to check
               your account and set a password.
             </p>

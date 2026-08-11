@@ -247,6 +247,12 @@ def test_the_tiktok_rule_is_skipped_when_tiktok_is_not_targeted() -> None:
 
 
 def test_a_guess_price_post_that_states_the_price_is_flagged() -> None:
+    """Two findings, deliberately, and they say different things.
+
+    `guess_price_hides_price` stays advisory: it reports a broken mechanic. The price itself now
+    blocks under `RULE_NO_PRICE_IN_COPY`, which is a platform rule and applies to every post — a
+    reviewer should not be able to wave a price through just because the mechanic was the mistake.
+    """
     report = check_draft(
         content(
             f"Only $42.99 — guess the price!\n\n{COMPLIANT_CAPTION}",
@@ -255,9 +261,10 @@ def test_a_guess_price_post_that_states_the_price_is_flagged() -> None:
         config(),
     )
 
-    assert report.passed  # advisory only: broken mechanic, not a legal breach
+    assert failed_rules(report) == {rules.RULE_NO_PRICE_IN_COPY}
     flagged = next(check for check in report.checks if check.rule == "guess_price_hides_price")
     assert flagged.passed is False
+    assert flagged.advisory
 
 
 # --- Configuration ----------------------------------------------------------
@@ -313,3 +320,179 @@ def test_the_report_lists_every_blocking_failure_for_the_reviewer() -> None:
     # Every failure explains itself.
     for check in report.blocking_failures:
         assert check.detail or check.matched
+
+
+# --- Brand awareness, not direct sales --------------------------------------
+#
+# Meta prohibits peer-to-peer alcohol commerce and unverified transactions arranged inside a post or
+# a DM. These are the rules that keep the account on the discovery / education / foot-traffic side of
+# that line, and they are the ones whose failure mode is a banned business account.
+
+
+def test_a_dm_to_order_caption_is_blocked() -> None:
+    report = check_draft(
+        content(
+            "Small-batch bourbon just landed. DM us to order yours.\n\n21+ only. Please drink responsibly."
+        ),
+        config(),
+    )
+
+    assert rules.RULE_NO_DIRECT_COMMERCE in failed_rules(report)
+
+
+def test_payment_handles_are_blocked() -> None:
+    report = check_draft(
+        content("Reserve one today, Venmo accepted.\n\n21+ only. Please drink responsibly."),
+        config(),
+    )
+
+    assert rules.RULE_NO_DIRECT_COMMERCE in failed_rules(report)
+
+
+def test_shipping_to_the_door_is_blocked() -> None:
+    report = check_draft(
+        content(
+            "We ship nationwide, no store visit needed.\n\n21+ only. Please drink responsibly."
+        ),
+        config(),
+    )
+
+    assert rules.RULE_NO_DIRECT_COMMERCE in failed_rules(report)
+
+
+def test_an_in_store_availability_caption_passes() -> None:
+    """The safe alternative must actually be publishable, or the rule is unusable."""
+    report = check_draft(
+        content(
+            "Small-batch bourbon with baking spice and toasted oak. Available now in-store at "
+            "Westford.\n\n21+ only. Please drink responsibly."
+        ),
+        config(),
+    )
+
+    assert report.passed
+
+
+def test_a_bio_link_caption_passes() -> None:
+    report = check_draft(
+        content(
+            "New arrivals from the Rhone are on the shelf. Check our bio link to view current "
+            "inventory.\n\n21+ only. Please drink responsibly."
+        ),
+        config(),
+    )
+
+    assert report.passed
+
+
+def test_a_dollar_price_in_the_caption_is_blocked() -> None:
+    report = check_draft(
+        content("A steal at $24.99 this week.\n\n21+ only. Please drink responsibly."),
+        config(),
+    )
+
+    assert rules.RULE_NO_PRICE_IN_COPY in failed_rules(report)
+
+
+def test_a_spelled_out_price_is_blocked() -> None:
+    report = check_draft(
+        content("Yours for 30 bucks.\n\n21+ only. Please drink responsibly."),
+        config(),
+    )
+
+    assert rules.RULE_NO_PRICE_IN_COPY in failed_rules(report)
+
+
+def test_abv_and_volume_are_not_mistaken_for_prices() -> None:
+    """The most likely false positive: a bottle spec is numbers, not money."""
+    report = check_draft(
+        content(
+            "750ml, 43% ABV, aged 12 years in first-fill oak.\n\n21+ only. Please drink responsibly."
+        ),
+        config(),
+    )
+
+    assert rules.RULE_NO_PRICE_IN_COPY not in failed_rules(report)
+    assert report.passed
+
+
+def test_a_purchase_prompt_is_advisory_not_blocking() -> None:
+    """ "Shop now" over an age-gated bio link is ordinary retail — warn, never block."""
+    report = check_draft(
+        content(
+            "New arrivals are live. Shop now via our bio link.\n\n21+ only. Please drink responsibly."
+        ),
+        config(),
+    )
+
+    assert report.passed
+    advisory = {check.rule for check in report.checks if check.advisory and not check.passed}
+    assert rules.RULE_PURCHASE_PROMPT in advisory
+
+
+def test_a_reply_offering_to_arrange_a_sale_is_blocked() -> None:
+    from app.modules.compliance.checker import ReplyContent, check_reply
+
+    report = check_reply(ReplyContent(text="Sure! DM us and we'll hold one for you."), config())
+
+    assert rules.RULE_NO_DIRECT_COMMERCE in failed_rules(report)
+
+
+def test_a_reply_quoting_a_price_is_blocked() -> None:
+    from app.modules.compliance.checker import ReplyContent, check_reply
+
+    report = check_reply(ReplyContent(text="That one is $32.99."), config())
+
+    assert rules.RULE_NO_PRICE_IN_COPY in failed_rules(report)
+
+
+def test_a_reply_pointing_at_the_shelf_passes() -> None:
+    from app.modules.compliance.checker import ReplyContent, check_reply
+
+    report = check_reply(
+        ReplyContent(text="We have a few left on the shelf at the Westford store."), config()
+    )
+
+    assert report.passed
+
+
+def test_the_direct_commerce_vocabulary_is_client_extendable() -> None:
+    custom = ComplianceConfig.from_settings({"extra_direct_commerce": ["curbside handoff"]})
+
+    report = check_draft(
+        content("Curbside handoff available.\n\n21+ only. Please drink responsibly."), custom
+    )
+
+    assert rules.RULE_NO_DIRECT_COMMERCE in failed_rules(report)
+
+
+# --- Does it read as machine-written? ---------------------------------------
+
+
+def test_stock_ai_marketing_phrasing_is_flagged_but_does_not_block() -> None:
+    """Quality, not legality. A reviewer who disagrees must still be able to ship the post."""
+    report = check_draft(
+        content(f"Elevate your evening with the perfect bottle.\n\n{COMPLIANT_CAPTION}"),
+        config(),
+    )
+
+    assert report.passed
+    flagged = next(check for check in report.checks if check.rule == rules.RULE_COPY_READS_AS_AI)
+    assert flagged.passed is False
+    assert flagged.advisory
+    assert "elevate your" in flagged.matched
+
+
+def test_concrete_specific_copy_is_not_flagged() -> None:
+    """The check has to stay quiet on good copy, or reviewers learn to ignore it."""
+    report = check_draft(
+        content(
+            "This Barolo spent three years in Slavonian oak before it reached our Westford shelf. "
+            "Drink it with something braised.\n\n21+ only. Please drink responsibly."
+        ),
+        config(),
+    )
+
+    assert report.passed
+    flagged = next(check for check in report.checks if check.rule == rules.RULE_COPY_READS_AS_AI)
+    assert flagged.passed

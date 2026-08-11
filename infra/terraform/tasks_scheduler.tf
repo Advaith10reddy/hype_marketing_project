@@ -370,12 +370,12 @@ resource "google_cloud_scheduler_job" "draft_replies" {
   depends_on = [google_project_service.required]
 }
 
-# Phase 1: refresh nearby events once a day. Deduped on (source, external_id), so a retry or an
-# overlapping window costs nothing.
+# Trigger event discovery before plan-day. The API makes a SerpApi request only when its last successful
+# request is at least 48 hours old; a daily trigger gives clean recovery after a failed attempt.
 resource "google_cloud_scheduler_job" "refresh_events" {
   name        = "${local.name}-refresh-events-${local.suffix}"
   region      = var.region
-  description = "Daily local-events refresh for every active organization."
+  description = "48-hour SerpApi event discovery with hard safety filtering and deduplication."
   schedule    = var.events_refresh_schedule
   time_zone   = "Etc/UTC"
 

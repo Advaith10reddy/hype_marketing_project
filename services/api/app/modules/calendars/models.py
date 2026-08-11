@@ -13,6 +13,7 @@ from enum import StrEnum
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     Date,
     DateTime,
     ForeignKey,
@@ -31,9 +32,16 @@ from app.modules.generation.enums import EngagementType, PostType
 
 
 class EventSource(StrEnum):
+    SERPAPI = "serpapi"
     TICKETMASTER = "ticketmaster"
     EVENTBRITE = "eventbrite"
     MANUAL = "manual"
+
+
+class EventSafetyStatus(StrEnum):
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    MANUAL_REVIEW = "manual_review"
 
 
 class Theme(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -85,15 +93,21 @@ class Holiday(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class LocalEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """Events near the store, refreshed daily. Deduped on (source, external_id) so a re-run of the
-    refresh job updates rather than multiplies."""
+    """Nearby events. Only active, marketing-eligible, safety-approved rows affect posts."""
 
     __tablename__ = "local_events"
     __table_args__ = (
         UniqueConstraint(
             "organization_id", "source", "external_id", name="uq_local_events_org_source_external"
         ),
+        UniqueConstraint("organization_id", "fingerprint", name="uq_local_events_org_fingerprint"),
         Index("ix_local_events_org_starts_at", "organization_id", "starts_at"),
+        Index(
+            "ix_local_events_org_active_starts_at",
+            "organization_id",
+            "active",
+            "starts_at",
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -109,5 +123,18 @@ class LocalEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         pg_enum(EventSource, "event_source"), nullable=False
     )
     external_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Stable across overlapping SerpApi queries and refreshes. Null only on legacy rows.
+    fingerprint: Mapped[str | None] = mapped_column(String(64))
     url: Mapped[str | None] = mapped_column(String(1024))
     raw: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict)
+    marketing_eligible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    safety_status: Mapped[EventSafetyStatus] = mapped_column(
+        pg_enum(EventSafetyStatus, "event_safety_status"),
+        nullable=False,
+        default=EventSafetyStatus.MANUAL_REVIEW,
+    )
+    # {"kind": "sports_watch_party", "affinities": {"beer": 1.0, ...}, "reasons": [...]}
+    relevance: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict)
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

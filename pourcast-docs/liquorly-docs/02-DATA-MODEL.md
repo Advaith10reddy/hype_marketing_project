@@ -81,7 +81,9 @@ A SKU / bottle in inventory.
 - `id`, `organization_id`
 - `sku`
 - `name`
-- `category` (`wine` | `whiskey` | `tequila` | `vodka` | `beer` | `rum` | `gin` | `other`)
+- `category` — canonical marketing family (`wine`, `whiskey`, `brandy`, `tequila`, `mezcal`,
+  `vodka`, `beer`, `cider`, `rum`, `gin`, `liqueur`, `sake_and_soju`, `ready_to_drink`,
+  `vermouth`, `moonshine`; `non_alcoholic` and `unclassified` are retained but never auto-promoted)
 - `subcategory` (nullable — e.g. "Cabernet Sauvignon", "Reposado")
 - `brand`
 - `region` (nullable — e.g. "Napa Valley")
@@ -91,7 +93,8 @@ A SKU / bottle in inventory.
 - `price` (numeric — retail)
 - `margin` (computed: `price - cost`, and/or margin %)
 - `active` (bool)
-- `attributes` (JSON — tasting notes, awards, pairings, anything the LLM can use)
+- `attributes` (JSON — tasting notes, awards, pairings, plus the verbatim POS
+  `source_category_name`, `source_category_group_name`, and `marketing_eligible` classification)
 
 ### inventory_snapshots
 Point-in-time stock levels (append-only; lets us see trends).
@@ -126,13 +129,15 @@ Calendar of relevant holidays (seeded; US + drinking-adjacent).
 - `relevance` (JSON — categories it boosts, e.g. Cinco de Mayo → tequila)
 
 ### local_events
-Events near the store (from events API).
+Safety-approved events in Westford (from SerpApi Google Events).
 - `id`, `organization_id`
 - `title`
 - `starts_at`, `ends_at`
 - `venue`, `distance_km`
-- `category` (music, sports, festival, ...)
-- `source`, `external_id`
+- `category` (raw provider value), `relevance` (approved canonical category affinities)
+- `source`, `external_id`, `fingerprint` (cross-query occurrence identity)
+- `marketing_eligible`, `safety_status` (`approved` | `rejected` | `manual_review`), `active`
+- `first_seen_at`, `last_seen_at`, `raw`
 
 ### themes
 Day-of-week theme map (seeded, client-editable).

@@ -89,25 +89,23 @@ export function CalendarView() {
             {holidays.isPending ? (
               <Skeleton className="h-40 w-full" />
             ) : holidays.data && holidays.data.length > 0 ? (
-              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+              <ul className="divide-y divide-line">
                 {holidays.data.map((holiday) => {
                   const categories = (holiday.relevance?.categories ?? []) as string[];
                   const boost = holiday.relevance?.boost as number | undefined;
                   return (
                     <li key={holiday.id} className="flex flex-wrap items-baseline gap-2 py-2.5">
-                      <span className="w-24 shrink-0 font-mono text-xs text-slate-500">
+                      <span className="w-24 shrink-0 font-mono text-xs text-ink-muted">
                         {holiday.observed_on}
                       </span>
-                      <span className="font-medium text-slate-900 dark:text-slate-100">
-                        {holiday.name}
-                      </span>
+                      <span className="font-medium text-ink">{holiday.name}</span>
                       {categories.map((category) => (
                         <Badge key={category} tone="info">
                           {category}
                         </Badge>
                       ))}
                       {boost && boost > 1 ? (
-                        <span className="text-xs text-slate-500">×{boost}</span>
+                        <span className="text-xs text-ink-muted">×{boost}</span>
                       ) : null}
                     </li>
                   );
@@ -145,19 +143,17 @@ export function CalendarView() {
             {events.isPending ? (
               <Skeleton className="h-40 w-full" />
             ) : events.data && events.data.length > 0 ? (
-              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+              <ul className="divide-y divide-line">
                 {events.data.map((event) => (
                   <li key={event.id} className="py-2.5">
                     <div className="flex flex-wrap items-baseline gap-2">
-                      <span className="w-24 shrink-0 font-mono text-xs text-slate-500">
+                      <span className="w-24 shrink-0 font-mono text-xs text-ink-muted">
                         {new Date(event.starts_at).toLocaleDateString()}
                       </span>
-                      <span className="font-medium text-slate-900 dark:text-slate-100">
-                        {event.title}
-                      </span>
+                      <span className="font-medium text-ink">{event.title}</span>
                       {event.category ? <Badge>{event.category}</Badge> : null}
                     </div>
-                    <div className="mt-0.5 pl-24 text-xs text-slate-500">
+                    <div className="mt-0.5 pl-24 text-xs text-ink-muted">
                       {event.venue}
                       {event.distance_km ? ` · ${Number(event.distance_km).toFixed(1)} km` : ""}
                     </div>

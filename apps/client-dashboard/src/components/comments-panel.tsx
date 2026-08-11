@@ -63,12 +63,12 @@ export function CommentsPanel() {
       <Card>
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>{onlyNeedsReply ? "Waiting on a reply" : "All comments"}</CardTitle>
-          <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+          <label className="flex items-center gap-2 text-sm text-ink-muted">
             <input
               type="checkbox"
               checked={onlyNeedsReply}
               onChange={(event) => setOnlyNeedsReply(event.target.checked)}
-              className="h-4 w-4 rounded border-slate-300"
+              className="h-4 w-4 rounded border-line-strong"
             />
             Only those needing a reply
           </label>
@@ -78,11 +78,11 @@ export function CommentsPanel() {
           {feed.isPending ? (
             <Skeleton className="h-48 w-full" />
           ) : feed.data && feed.data.items.length > 0 ? (
-            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            <ul className="divide-y divide-line">
               {feed.data.items.map((comment) => (
                 <li key={comment.id} className="py-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <span className="text-sm font-medium text-ink">
                       {comment.author_handle ?? "Someone"}
                     </span>
                     {comment.sentiment ? (
@@ -96,11 +96,11 @@ export function CommentsPanel() {
                     {comment.needs_reply && !comment.replied ? (
                       <Badge tone="warning">needs reply</Badge>
                     ) : null}
-                    <span className="ml-auto text-xs text-slate-400">
+                    <span className="ml-auto text-xs text-ink-subtle">
                       {comment.posted_at ? new Date(comment.posted_at).toLocaleDateString() : ""}
                     </span>
                   </div>
-                  <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">{comment.text}</p>
+                  <p className="mt-1 text-sm text-ink">{comment.text}</p>
                 </li>
               ))}
             </ul>
@@ -124,10 +124,8 @@ function Stat({ label, value }: { label: string; value: number }) {
   return (
     <Card>
       <CardContent className="py-5">
-        <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</p>
-        <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-          {value}
-        </p>
+        <p className="text-xs font-medium uppercase tracking-wide text-ink-muted">{label}</p>
+        <p className="mt-1 text-2xl font-semibold tabular-nums text-ink">{value}</p>
       </CardContent>
     </Card>
   );

@@ -35,4 +35,3 @@ async def update_configuration(
     settings: SettingsDep,
 ) -> AIConfigurationRead:
     return await service.save_configuration(session, organization_id, payload, settings)
-

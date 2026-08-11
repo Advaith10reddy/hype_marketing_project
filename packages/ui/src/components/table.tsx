@@ -7,7 +7,7 @@ export function TableWrap({ className, ...props }: React.HTMLAttributes<HTMLDivE
   return (
     <div
       className={cn(
-        "overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900",
+        "scrollbar-slim overflow-x-auto rounded-card border border-line bg-surface shadow-card",
         className,
       )}
       {...props}
@@ -16,15 +16,23 @@ export function TableWrap({ className, ...props }: React.HTMLAttributes<HTMLDivE
 }
 
 export function Table({ className, ...props }: React.TableHTMLAttributes<HTMLTableElement>) {
-  return <table className={cn("w-full min-w-[40rem] text-sm", className)} {...props} />;
+  return (
+    <table
+      className={cn("w-full min-w-[40rem] border-separate border-spacing-0 text-sm", className)}
+      {...props}
+    />
+  );
 }
 
+/**
+ * The header sticks. Operators scroll a 400-row product table looking for one SKU, and a header that
+ * scrolls away turns every column into a guess.
+ */
 export function Thead({ className, ...props }: React.HTMLAttributes<HTMLTableSectionElement>) {
   return (
     <thead
       className={cn(
-        "border-b border-slate-200 bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500",
-        "dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400",
+        "sticky top-0 z-10 bg-surface-sunken text-left text-xs font-semibold uppercase tracking-wide text-ink-muted",
         className,
       )}
       {...props}
@@ -33,39 +41,117 @@ export function Thead({ className, ...props }: React.HTMLAttributes<HTMLTableSec
 }
 
 export function Tbody({ className, ...props }: React.HTMLAttributes<HTMLTableSectionElement>) {
+  return <tbody className={className} {...props} />;
+}
+
+export function Tr({
+  className,
+  interactive = false,
+  ...props
+}: React.HTMLAttributes<HTMLTableRowElement> & { interactive?: boolean }) {
   return (
-    <tbody
-      className={cn("divide-y divide-slate-100 dark:divide-slate-800", className)}
+    <tr
+      className={cn(interactive && "transition-colors hover:bg-surface-sunken", className)}
       {...props}
     />
   );
 }
 
-export function Th({ className, ...props }: React.ThHTMLAttributes<HTMLTableCellElement>) {
-  return <th className={cn("px-4 py-2.5 font-medium", className)} {...props} />;
+export function Th({
+  className,
+  align = "left",
+  ...props
+}: React.ThHTMLAttributes<HTMLTableCellElement> & { align?: "left" | "right" | "center" }) {
+  return (
+    <th
+      className={cn(
+        "border-b border-line px-4 py-2.5 font-semibold",
+        align === "right" && "text-right",
+        align === "center" && "text-center",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
-export function Td({ className, ...props }: React.TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn("px-4 py-3 align-middle", className)} {...props} />;
+export function Td({
+  className,
+  align = "left",
+  ...props
+}: React.TdHTMLAttributes<HTMLTableCellElement> & { align?: "left" | "right" | "center" }) {
+  return (
+    <td
+      className={cn(
+        "border-b border-line px-4 py-3 align-middle text-ink",
+        align === "right" && "text-right",
+        align === "center" && "text-center",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
+
+/** Numbers line up only if they are tabular. Applied to any cell holding a figure. */
+export const numericCell = "text-right font-mono text-[0.8125rem] tabular-nums";
 
 export function EmptyState({
   title,
   hint,
+  action,
   className,
 }: {
   title: string;
   hint?: React.ReactNode;
+  /** The way out. An empty state that only says "nothing here" makes the user go and find the button. */
+  action?: React.ReactNode;
   className?: string;
 }) {
   return (
-    <div className={cn("px-4 py-10 text-center", className)}>
-      <p className="text-sm font-medium text-slate-700 dark:text-slate-300">{title}</p>
-      {hint ? <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{hint}</p> : null}
+    <div className={cn("flex flex-col items-center px-4 py-14 text-center", className)}>
+      <span
+        aria-hidden
+        className="mb-3 flex size-10 items-center justify-center rounded-full bg-surface-sunken text-ink-subtle"
+      >
+        <svg viewBox="0 0 20 20" fill="none" className="size-5">
+          <rect
+            x="3.25"
+            y="4.25"
+            width="13.5"
+            height="11.5"
+            rx="2"
+            stroke="currentColor"
+            strokeWidth="1.4"
+          />
+          <path d="M3.5 8.5h13" stroke="currentColor" strokeWidth="1.4" />
+        </svg>
+      </span>
+      <p className="text-sm font-medium text-ink">{title}</p>
+      {hint ? <p className="mt-1 max-w-sm text-sm text-ink-muted">{hint}</p> : null}
+      {action ? <div className="mt-4">{action}</div> : null}
     </div>
   );
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn("animate-pulse rounded bg-slate-200 dark:bg-slate-800", className)} />;
+  return <div className={cn("animate-pulse rounded-control bg-surface-sunken", className)} />;
+}
+
+/** A placeholder shaped like the table it is standing in for, rather than one grey block. */
+export function TableSkeleton({ rows = 5, columns = 4 }: { rows?: number; columns?: number }) {
+  return (
+    <div className="space-y-2 p-4">
+      {Array.from({ length: rows }).map((_, row) => (
+        <div key={row} className="flex gap-3">
+          {Array.from({ length: columns }).map((__, column) => (
+            <Skeleton
+              key={column}
+              className={cn("h-5 flex-1", column === 0 && "max-w-[14rem] flex-[2]")}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
 }

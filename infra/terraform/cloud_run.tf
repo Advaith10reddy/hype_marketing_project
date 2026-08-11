@@ -25,6 +25,9 @@ locals {
     WORKER_OIDC_AUDIENCE     = local.worker_audience
     MEDIA_BASE_URL           = var.media_base_url != "" ? var.media_base_url : "https://storage.googleapis.com/${google_storage_bucket.media.name}"
     EVENTS_PROVIDER          = var.events_provider
+    EVENTS_REFRESH_HOURS     = "48"
+    EVENTS_SEARCH_LOCATION   = "Westford, Massachusetts, United States"
+    EVENTS_TIMEZONE          = "America/New_York"
     VERTEX_AI_LOCATION       = var.vertex_ai_location
     VERTEX_AI_GEMINI_MODEL   = var.vertex_ai_gemini_model
     VERTEX_AI_IMAGE_LOCATION = var.vertex_ai_image_location
@@ -46,7 +49,7 @@ locals {
       DATABASE_URL = google_secret_manager_secret.app["database-url"].secret_id
     } : {},
     var.events_api_key_available == "true" ? {
-      TICKETMASTER_API_KEY = google_secret_manager_secret.app["events-api-key"].secret_id
+      SERPAPI_API_KEY = google_secret_manager_secret.app["events-api-key"].secret_id
     } : {},
   )
 

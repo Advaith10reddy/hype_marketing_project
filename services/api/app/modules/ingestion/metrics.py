@@ -411,9 +411,7 @@ async def product_signals(
     for product_id in keys:
         stock_entry = stock.get(product_id)
         history = records.get(product_id, [])
-        units, revenue = _window_totals(
-            history, as_of - timedelta(days=window_days), as_of
-        )
+        units, revenue = _window_totals(history, as_of - timedelta(days=window_days), as_of)
         previous_units, _ = _window_totals(
             history,
             as_of - timedelta(days=window_days * 2),

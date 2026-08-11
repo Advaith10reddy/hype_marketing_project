@@ -53,6 +53,7 @@ from app.models import (
     User,
     UserRole,
 )
+from app.modules.compliance import rules
 from app.modules.compliance.checker import ComplianceConfig, ReplyContent, check_reply
 from app.modules.decisioning.scoring import (
     ScoringContext,
@@ -600,12 +601,19 @@ def test_an_essay_length_reply_is_blocked() -> None:
     assert not check_reply(ReplyContent(text="x" * 900), config()).passed
 
 
-def test_a_price_in_a_guess_the_price_reply_is_advisory_not_blocking() -> None:
+def test_a_price_in_a_guess_the_price_reply_now_blocks() -> None:
+    """A public reply quoting a price is a price in public copy, mechanic or not.
+
+    The spoiled-mechanic finding is still advisory — it reports a mistake. The price itself blocks
+    under the platform rule, because "how much is it?" answered with a number in a comment thread is
+    precisely the in-channel alcohol transaction Meta prohibits.
+    """
     report = check_reply(
         ReplyContent(text="It is $42.99.", engagement_type=EngagementType.GUESS_PRICE), config()
     )
 
-    assert report.passed
+    assert not report.passed
+    assert [check.rule for check in report.blocking_failures] == [rules.RULE_NO_PRICE_IN_COPY]
     assert any(not check.passed and check.advisory for check in report.checks)
 
 

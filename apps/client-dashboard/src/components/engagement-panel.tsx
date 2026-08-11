@@ -44,12 +44,12 @@ export function EngagementPanel() {
             <Tbody>
               {engagement.data.map((row) => (
                 <tr key={`${row.post_draft_id}-${row.platform}`}>
-                  <Td className="whitespace-nowrap text-slate-500">{row.target_date ?? "—"}</Td>
+                  <Td className="whitespace-nowrap text-ink-muted">{row.target_date ?? "—"}</Td>
                   <Td className="capitalize">{row.platform}</Td>
                   <Td className="capitalize">
                     {(row.post_type ?? "—").replace("_", " ")}
                     {row.engagement_type && row.engagement_type !== "none" ? (
-                      <span className="block text-xs text-slate-500">
+                      <span className="block text-xs text-ink-muted">
                         {row.engagement_type.replace("_", " ")}
                       </span>
                     ) : null}

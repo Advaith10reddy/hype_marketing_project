@@ -2,44 +2,83 @@ import * as React from "react";
 
 import { cn } from "../lib/cn";
 
-type Variant = "primary" | "secondary" | "ghost" | "danger";
-type Size = "sm" | "md";
+type Variant = "primary" | "secondary" | "ghost" | "danger" | "subtle";
+type Size = "xs" | "sm" | "md" | "lg";
 
 const VARIANTS: Record<Variant, string> = {
-  primary: "bg-amber-600 text-white hover:bg-amber-500 focus-visible:outline-amber-600",
+  primary: "bg-brand text-ink-inverted shadow-card hover:bg-brand-hover active:translate-y-px",
   secondary:
-    "bg-white text-slate-900 ring-1 ring-inset ring-slate-300 hover:bg-slate-50 focus-visible:outline-slate-400",
-  ghost: "text-slate-700 hover:bg-slate-100 focus-visible:outline-slate-400",
-  danger: "bg-red-600 text-white hover:bg-red-500 focus-visible:outline-red-600",
+    "bg-surface text-ink ring-1 ring-inset ring-line-strong shadow-card hover:bg-surface-sunken active:translate-y-px",
+  subtle: "bg-surface-sunken text-ink hover:bg-line/60",
+  ghost: "text-ink-muted hover:bg-surface-sunken hover:text-ink",
+  danger: "bg-danger text-ink-inverted shadow-card hover:brightness-110 active:translate-y-px",
 };
 
 const SIZES: Record<Size, string> = {
-  sm: "px-2.5 py-1.5 text-xs",
-  md: "px-3.5 py-2 text-sm",
+  xs: "h-7 gap-1.5 px-2 text-xs",
+  sm: "h-8 gap-1.5 px-2.5 text-xs",
+  md: "h-9 gap-2 px-3.5 text-sm",
+  lg: "h-11 gap-2 px-5 text-sm",
 };
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;
   size?: Size;
+  /** Shows a spinner and disables the button. The label stays put so the layout does not jump. */
+  loading?: boolean;
+  /** Leading glyph or icon. Kept as a node rather than an icon name — this package ships no icon set. */
+  icon?: React.ReactNode;
 }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { className, variant = "primary", size = "md", type = "button", ...props },
+  {
+    className,
+    variant = "primary",
+    size = "md",
+    type = "button",
+    loading = false,
+    icon,
+    disabled,
+    children,
+    ...props
+  },
   ref,
 ) {
   return (
     <button
       ref={ref}
       type={type}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
       className={cn(
-        "inline-flex items-center justify-center gap-2 rounded-md font-medium transition-colors",
-        "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2",
-        "disabled:cursor-not-allowed disabled:opacity-50",
+        "relative inline-flex select-none items-center justify-center rounded-control font-medium",
+        "transition-[background-color,box-shadow,transform,filter] duration-150",
+        "disabled:pointer-events-none disabled:opacity-50",
         VARIANTS[variant],
         SIZES[size],
         className,
       )}
       {...props}
-    />
+    >
+      {loading ? <Spinner /> : icon}
+      {children}
+    </button>
   );
 });
+
+function Spinner() {
+  return (
+    <span
+      aria-hidden
+      className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent opacity-70"
+    />
+  );
+}
+
+/**
+ * A row of buttons that reads as one control — used for the approve / edit / reject cluster, where
+ * three separate buttons made the primary action hard to find.
+ */
+export function ButtonGroup({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn("flex flex-wrap items-center gap-2", className)} {...props} />;
+}

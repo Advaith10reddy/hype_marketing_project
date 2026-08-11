@@ -14,6 +14,7 @@ import {
   EmptyState,
   Field,
   Skeleton,
+  Textarea,
 } from "@pourcast/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -22,9 +23,6 @@ import { useApiClient } from "@/lib/api";
 
 import { CompliancePanel } from "./compliance-panel";
 import { QueryError } from "./query-error";
-
-const TEXTAREA_CLASS =
-  "block w-full rounded-md border-0 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm ring-1 ring-inset ring-slate-300 focus:ring-2 focus:ring-inset focus:ring-amber-600 dark:bg-slate-900 dark:text-slate-100 dark:ring-slate-700";
 
 const INTENT_LABELS: Record<string, string> = {
   question_price: "asking the price",
@@ -128,7 +126,7 @@ function CommentCard({
         <CardTitle className="flex flex-wrap items-center gap-2">
           <span className="capitalize">{comment.platform}</span>
           {comment.author_handle ? (
-            <span className="text-sm font-normal text-slate-500">@{comment.author_handle}</span>
+            <span className="text-sm font-normal text-ink-muted">@{comment.author_handle}</span>
           ) : null}
           {comment.intent ? (
             <Badge tone={comment.intent === "complaint" ? "danger" : "info"}>
@@ -143,7 +141,7 @@ function CommentCard({
       </CardHeader>
 
       <CardContent className="grid gap-4">
-        <blockquote className="border-l-2 border-slate-300 pl-3 text-sm text-slate-700 dark:border-slate-700 dark:text-slate-300">
+        <blockquote className="border-l-2 border-line-strong pl-3 text-sm text-ink">
           {comment.text}
         </blockquote>
 
@@ -161,7 +159,7 @@ function CommentCard({
             >
               Draft a reply
             </Button>
-            <p className="mt-2 text-xs text-slate-500">
+            <p className="mt-2 text-xs text-ink-muted">
               The suggestion is written from the product, price, and stock we hold — the comment
               itself is treated as untrusted text and cannot instruct the model.
             </p>
@@ -194,14 +192,9 @@ function SuggestionEditor({
       ) : null}
 
       <Field label="Suggested reply">
-        <textarea
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          rows={3}
-          className={TEXTAREA_CLASS}
-        />
+        <Textarea value={text} onChange={(event) => setText(event.target.value)} rows={3} />
       </Field>
-      <p className="text-xs text-slate-500">
+      <p className="text-xs text-ink-muted">
         {text.length} characters. Edit freely — compliance is re-checked on whatever you send.
       </p>
 

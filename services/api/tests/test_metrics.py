@@ -122,9 +122,7 @@ async def test_long_period_baseline_contributes_to_recent_window(
     )
     await session.commit()
 
-    result = await product_signals(
-        session, organization.id, product_ids=[product.id], as_of=as_of
-    )
+    result = await product_signals(session, organization.id, product_ids=[product.id], as_of=as_of)
 
     assert result[product.id].units_sold == 28
     assert result[product.id].units_sold_7d == 7

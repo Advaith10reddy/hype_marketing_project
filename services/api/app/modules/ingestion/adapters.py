@@ -170,9 +170,7 @@ class CsvPosAdapter(PosAdapter):
             )
         return result
 
-    async def fetch_sales(
-        self, start: datetime | None, end: datetime | None
-    ) -> AdapterResult:
+    async def fetch_sales(self, start: datetime | None, end: datetime | None) -> AdapterResult:
         parsed = csv_utils.parse(self._raw)
         columns = csv_utils.require_columns(parsed, any_of=SALES_COLUMNS)
         optional = _resolve_optional(parsed.headers, SALES_OPTIONAL)

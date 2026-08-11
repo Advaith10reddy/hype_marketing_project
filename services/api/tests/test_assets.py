@@ -34,7 +34,9 @@ def png_bytes(width: int = 64, height: int = 48) -> bytes:
     return buffer.getvalue()
 
 
-def test_local_mode_uses_local_storage_even_when_a_bucket_placeholder_exists(tmp_path: Path) -> None:
+def test_local_mode_uses_local_storage_even_when_a_bucket_placeholder_exists(
+    tmp_path: Path,
+) -> None:
     settings = Settings(
         env="local",
         database_url="sqlite+aiosqlite:///:memory:",

@@ -112,6 +112,16 @@ Format: `YYYY-MM-DD — [Phase N] Decision — rationale.`
   Eventbrite withdrew public event _search_ from its API in 2020 — a key only reaches events the
   authenticated account owns. The class stays so the finding is recorded in code rather than
   rediscovered later.
+- **2026-08-11 — [Events] SerpApi Google Events replaces Ticketmaster/Eventbrite for automated
+  discovery.** Searches are scoped to Westford, Massachusetts and suppressed for 48 hours after a
+  success. A deterministic fail-closed gate rejects child/youth/family/all-ages/school/college signals
+  before persistence; only events with clear adult relevance and direct alcohol-category affinities can
+  enter decisioning. Legacy provider rows remain for audit but are inactive.
+- **2026-08-11 — [Events] Event campaigns use D-3/D-2/D-1/D0 slots and keep the 21-day SKU cooldown.**
+  Default maximum event contributions are 0.15, 0.30, 0.45, and 0.60. The planner reserves capacity by
+  creating D0 first and then D-1/D-2/D-3, skips an early slot instead of repeating a product, and never
+  substitutes a category outside the event's approved affinity map. Future reservations also participate
+  in the hard cooldown, so ordinary drafts cannot consume those SKUs.
 - **2026-08-05 — [Phase 1] Media storage sits behind a `MediaStorage` interface** with a GCS
   implementation and a local-filesystem one. Local development needs no cloud credentials, and the
   GCS client is imported lazily so it is never required to run the test suite.

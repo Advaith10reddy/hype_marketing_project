@@ -291,6 +291,8 @@ export function createApiClient(options: ApiClientOptions) {
     }) => request<PostDraft>("/post-drafts/generate", { method: "POST", body }),
     generateDraftArtwork: (draftId: string) =>
       request<PostDraft>(`/post-drafts/${draftId}/generate-artwork`, { method: "POST" }),
+    generateDraftVideo: (draftId: string) =>
+      request<PostDraft>(`/post-drafts/${draftId}/generate-video`, { method: "POST" }),
     checkCompliance: (draftId: string) =>
       request<{ compliance_status: string; report: unknown }>(
         `/post-drafts/${draftId}/check-compliance`,

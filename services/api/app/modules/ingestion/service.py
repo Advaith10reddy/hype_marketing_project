@@ -25,7 +25,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError, ValidationFailedError
-from app.modules.catalog.models import Product, ProductCategory
+from app.modules.catalog.models import Product
+from app.modules.catalog.taxonomy import CategoryClassification, classify_pos_category
 from app.modules.ingestion.adapters import AdapterResult, CsvPosAdapter, InventoryRecord
 from app.modules.ingestion.csv_utils import RowError, content_fingerprint
 from app.modules.ingestion.models import (
@@ -43,9 +44,6 @@ logger = logging.getLogger(__name__)
 MAX_STORED_ERRORS = 200
 
 _SIZE_RE = re.compile(r"(?P<amount>\d+(?:\.\d+)?)\s*(?P<unit>ml|l)\b", re.IGNORECASE)
-
-_ALCOHOL_GROUPS = {"wine", "beer", "liquor"}
-_ALCOHOL_CATEGORIES_WITHOUT_GROUP = {"ready to drink", "cider", "front cooler"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,33 +73,6 @@ def _inventory_records_by_sku(records: Sequence[InventoryRecord]) -> list[Invent
     return list(unique.values())
 
 
-def _category_for_inventory(record: InventoryRecord) -> ProductCategory:
-    text = " ".join(part for part in (record.category, record.category_group) if part).lower()
-    if "wine" in text:
-        return ProductCategory.WINE
-    if "beer" in text:
-        return ProductCategory.BEER
-    if any(term in text for term in ("whiskey", "whisky", "bourbon", "scotch", "rye")):
-        return ProductCategory.WHISKEY
-    if "tequila" in text:
-        return ProductCategory.TEQUILA
-    if "vodka" in text:
-        return ProductCategory.VODKA
-    if "rum" in text:
-        return ProductCategory.RUM
-    if "gin" in text:
-        return ProductCategory.GIN
-    if "cider" in text:
-        return ProductCategory.BEER
-    return ProductCategory.OTHER
-
-
-def _is_marketing_eligible(record: InventoryRecord) -> bool:
-    group = (record.category_group or "").strip().casefold()
-    category = (record.category or "").strip().casefold()
-    return group in _ALCOHOL_GROUPS or category in _ALCOHOL_CATEGORIES_WITHOUT_GROUP
-
-
 def _size_ml(value: str | None) -> int | None:
     if not value:
         return None
@@ -114,7 +85,13 @@ def _size_ml(value: str | None) -> int | None:
     return int(amount)
 
 
-def _merge_pos_attributes(product: Product, record: InventoryRecord) -> dict[str, object]:
+def _merge_pos_attributes(
+    product: Product,
+    record: InventoryRecord,
+    classification: CategoryClassification,
+    *,
+    update_classification: bool,
+) -> dict[str, object]:
     attributes = dict(product.attributes or {})
     existing_codes = attributes.get("stock_codes", [])
     if isinstance(existing_codes, str):
@@ -131,13 +108,17 @@ def _merge_pos_attributes(product: Product, record: InventoryRecord) -> dict[str
             if isinstance(code, str) and code.strip()
         )
     )
-    if record.category_group:
+    if update_classification:
+        # Retain the two independent POS fields verbatim for audit and generation context. The older
+        # key remains populated for compatibility with existing exports and scoring metadata.
+        attributes["source_category_name"] = record.category
+        attributes["source_category_group_name"] = record.category_group
         attributes["category_group_name"] = record.category_group
+        attributes["marketing_eligible"] = classification.marketing_eligible
     if record.supplier:
         attributes["supplier_name"] = record.supplier
     if record.size:
         attributes["source_size"] = record.size
-    attributes["marketing_eligible"] = _is_marketing_eligible(record)
     return attributes
 
 
@@ -148,13 +129,20 @@ async def _upsert_inventory_catalogue(
     existing = await _products_by_sku(session, organization_id, [record.sku for record in records])
     for record in records:
         product = existing.get(record.sku)
-        category = _category_for_inventory(record)
+        classification = classify_pos_category(
+            category_group_name=record.category_group,
+            category_name=record.category,
+        )
+        is_new = product is None
+        update_classification = (
+            is_new or record.category is not None or record.category_group is not None
+        )
         if product is None:
             product = Product(
                 organization_id=organization_id,
                 sku=record.sku,
                 name=record.name or record.sku,
-                category=category,
+                category=classification.category,
                 subcategory=record.category,
                 size_ml=_size_ml(record.size),
                 cost=record.cost,
@@ -166,8 +154,8 @@ async def _upsert_inventory_catalogue(
         else:
             if record.name:
                 product.name = record.name
-            if record.category or record.category_group:
-                product.category = category
+            if update_classification:
+                product.category = classification.category
             if record.category:
                 product.subcategory = record.category
             if record.size:
@@ -176,7 +164,12 @@ async def _upsert_inventory_catalogue(
                 product.cost = record.cost
             if record.price is not None:
                 product.price = record.price
-        product.attributes = _merge_pos_attributes(product, record)
+        product.attributes = _merge_pos_attributes(
+            product,
+            record,
+            classification,
+            update_classification=update_classification,
+        )
     await session.flush()
     return existing
 

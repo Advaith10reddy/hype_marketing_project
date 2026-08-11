@@ -314,7 +314,7 @@ async def import_products_csv(
                 organization_id=organization_id,
                 sku=sku,
                 name=csv_utils.get(record, columns["name"]) or sku,
-                category=fields.pop("category", ProductCategory.OTHER),
+                category=fields.pop("category", ProductCategory.UNCLASSIFIED),
                 **fields,
             )
             session.add(product)

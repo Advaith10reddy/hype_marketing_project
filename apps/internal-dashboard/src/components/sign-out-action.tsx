@@ -32,9 +32,7 @@ export function SignOutAction() {
 
   return (
     <div className="flex items-center gap-3">
-      {label ? (
-        <span className="hidden text-xs text-slate-500 sm:inline dark:text-slate-400">{label}</span>
-      ) : null}
+      {label ? <span className="hidden text-xs text-ink-muted sm:inline">{label}</span> : null}
       <Button variant="secondary" size="sm" onClick={onSignOut} disabled={busy}>
         {busy ? "Signing out…" : "Sign out"}
       </Button>

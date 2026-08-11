@@ -85,7 +85,7 @@ async def list_events(
     "/events/refresh",
     response_model=EventRefreshResult,
     summary="Pull the latest local events now",
-    description="Also runs daily from Cloud Scheduler. Deduped on (source, external_id).",
+    description="SerpApi refreshes at most every 48 hours; results are safety-filtered and deduplicated.",
 )
 async def refresh_events(
     organization_id: EditorOrgId, session: Session, settings: SettingsDep

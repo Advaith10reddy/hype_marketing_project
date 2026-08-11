@@ -7,13 +7,25 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import ExternalServiceError, NotFoundError
+from app.modules.calendars.event_relevance import (
+    EventAssessment,
+    assess_event,
+    event_fingerprint,
+    event_matches_location,
+)
 from app.modules.calendars.holiday_data import holidays_for_year
-from app.modules.calendars.models import EventSource, Holiday, LocalEvent, Theme
+from app.modules.calendars.models import (
+    EventSafetyStatus,
+    EventSource,
+    Holiday,
+    LocalEvent,
+    Theme,
+)
 from app.modules.calendars.schemas import (
     EventRefreshResult,
     HolidaySeedResult,
@@ -23,10 +35,11 @@ from app.modules.calendars.theme_data import DEFAULT_THEMES
 from app.modules.integrations.audit import record_call
 from app.modules.integrations.events import (
     EventQuery,
+    NormalizedEvent,
     NullEventsAdapter,
     get_events_adapter,
 )
-from app.modules.integrations.models import ExternalService
+from app.modules.integrations.models import ExternalService, PlatformApiCall
 from app.modules.organizations.models import Organization
 
 logger = logging.getLogger(__name__)
@@ -198,6 +211,9 @@ async def list_events(
                 LocalEvent.organization_id == organization_id,
                 LocalEvent.starts_at >= start,
                 LocalEvent.starts_at <= end,
+                LocalEvent.active.is_(True),
+                LocalEvent.marketing_eligible.is_(True),
+                LocalEvent.safety_status == EventSafetyStatus.APPROVED,
             )
             .order_by(LocalEvent.starts_at)
         )
@@ -212,10 +228,10 @@ async def refresh_events(
     *,
     window_days: int | None = None,
 ) -> EventRefreshResult:
-    """Pull a rolling window of nearby events and upsert them, deduped on (source, external_id).
+    """Refresh verified Westford events, gated to one successful SerpApi search per 48 hours.
 
-    Runs daily from Cloud Scheduler. A missing key or a provider outage is logged and returns zero
-    events rather than failing the job — the store still has holidays and themes to plan around.
+    A daily trigger provides failure recovery. Provider failures are converted into per-organization
+    result messages by ``refresh_events_for_all_orgs``.
     """
     organization = (
         await session.execute(select(Organization).where(Organization.id == organization_id))
@@ -233,6 +249,8 @@ async def refresh_events(
         start=start,
         end=start + timedelta(days=window),
         radius_km=settings.events_radius_km,
+        timezone_name=settings.events_timezone,
+        location=settings.events_search_location,
     )
 
     if isinstance(adapter, NullEventsAdapter):
@@ -244,6 +262,35 @@ async def refresh_events(
             window_days=window,
             message="No events provider configured; set EVENTS_PROVIDER and its API key.",
         )
+
+    if adapter.source is EventSource.SERPAPI:
+        cutoff = start - timedelta(hours=settings.events_refresh_hours)
+        last_success = (
+            await session.execute(
+                select(func.max(PlatformApiCall.created_at)).where(
+                    PlatformApiCall.organization_id == organization_id,
+                    PlatformApiCall.platform == ExternalService.EVENTS,
+                    PlatformApiCall.endpoint == adapter.endpoint,
+                    PlatformApiCall.response_status == 200,
+                )
+            )
+        ).scalar_one_or_none()
+        if last_success is not None and last_success.tzinfo is None:
+            last_success = last_success.replace(tzinfo=UTC)
+        if last_success is not None and last_success >= cutoff:
+            return EventRefreshResult(
+                provider=adapter.source.value,
+                fetched=0,
+                created=0,
+                updated=0,
+                skipped=True,
+                window_days=window,
+                message="Skipped: the last successful SerpApi refresh was less than 48 hours ago.",
+            )
+
+    accepted: list[tuple[NormalizedEvent, EventAssessment | None, str]] = []
+    rejected = 0
+    deduplicated = 0
 
     try:
         async with record_call(
@@ -259,8 +306,42 @@ async def refresh_events(
             },
         ) as call:
             fetched = await adapter.fetch_events(query)
+            seen_fingerprints: set[str] = set()
+            for event in fetched:
+                fingerprint = event_fingerprint(
+                    title=event.title,
+                    starts_at=event.starts_at,
+                    venue=event.venue,
+                    address=event.raw.get("address"),
+                )
+                if fingerprint in seen_fingerprints:
+                    deduplicated += 1
+                    continue
+                seen_fingerprints.add(fingerprint)
+                if event.source is EventSource.SERPAPI:
+                    if not event_matches_location(
+                        event.raw.get("address"), settings.events_search_location
+                    ):
+                        rejected += 1
+                        continue
+                    assessment = assess_event(
+                        title=event.title,
+                        venue=event.venue,
+                        category=event.category,
+                        raw=event.raw,
+                    )
+                    if not assessment.approved:
+                        rejected += 1
+                        continue
+                else:
+                    # Legacy automated sources are retained for audit and ignored by decisioning.
+                    assessment = None
+                accepted.append((event, assessment, fingerprint))
             call.response_status = 200
             call.extra["events"] = len(fetched)
+            call.extra["accepted"] = len(accepted)
+            call.extra["rejected"] = rejected
+            call.extra["deduplicated"] = deduplicated
     except httpx.HTTPStatusError as exc:
         await session.commit()  # keep the audit row even though the call failed
         raise ExternalServiceError(
@@ -271,7 +352,7 @@ async def refresh_events(
         await session.commit()
         raise ExternalServiceError("Could not reach the events provider") from exc
 
-    existing = {
+    existing_by_key = {
         (event.source, event.external_id): event
         for event in (
             await session.execute(
@@ -279,27 +360,44 @@ async def refresh_events(
             )
         ).scalars()
     }
+    existing_by_fingerprint = {
+        event.fingerprint: event
+        for event in existing_by_key.values()
+        if event.fingerprint is not None
+    }
 
     created = updated = 0
-    for event in fetched:
+    for event, assessment, fingerprint in accepted:
         key = (event.source, event.external_id)
-        current = existing.get(key)
+        current = existing_by_key.get(key) or existing_by_fingerprint.get(fingerprint)
+        relevance = assessment.as_relevance() if assessment is not None else {}
+        eligible = bool(assessment is not None and assessment.approved)
         if current is None:
-            session.add(
-                LocalEvent(
-                    organization_id=organization_id,
-                    title=event.title,
-                    starts_at=event.starts_at,
-                    ends_at=event.ends_at,
-                    venue=event.venue,
-                    distance_km=event.distance_km,
-                    category=event.category,
-                    source=event.source,
-                    external_id=event.external_id,
-                    url=event.url,
-                    raw=event.raw,
-                )
+            current = LocalEvent(
+                organization_id=organization_id,
+                title=event.title,
+                starts_at=event.starts_at,
+                ends_at=event.ends_at,
+                venue=event.venue,
+                distance_km=event.distance_km,
+                category=event.category,
+                source=event.source,
+                external_id=event.external_id,
+                fingerprint=fingerprint,
+                url=event.url,
+                raw=event.raw,
+                marketing_eligible=eligible,
+                safety_status=(
+                    EventSafetyStatus.APPROVED if eligible else EventSafetyStatus.MANUAL_REVIEW
+                ),
+                relevance=relevance,
+                first_seen_at=start,
+                last_seen_at=start,
+                active=eligible,
             )
+            session.add(current)
+            existing_by_key[key] = current
+            existing_by_fingerprint[fingerprint] = current
             created += 1
         else:
             current.title = event.title
@@ -308,9 +406,29 @@ async def refresh_events(
             current.venue = event.venue
             current.distance_km = event.distance_km
             current.category = event.category
+            current.external_id = event.external_id
+            current.fingerprint = fingerprint
             current.url = event.url
             current.raw = event.raw
+            current.marketing_eligible = eligible
+            current.safety_status = (
+                EventSafetyStatus.APPROVED if eligible else EventSafetyStatus.MANUAL_REVIEW
+            )
+            current.relevance = relevance
+            current.last_seen_at = start
+            current.active = eligible
             updated += 1
+
+    # Missing once is not enough to invalidate an event; require two refresh intervals.
+    stale_before = start - timedelta(hours=settings.events_refresh_hours * 2)
+    for current in existing_by_key.values():
+        if (
+            current.source is EventSource.SERPAPI
+            and current.active
+            and current.last_seen_at is not None
+            and current.last_seen_at < stale_before
+        ):
+            current.active = False
 
     await session.commit()
     logger.info(
@@ -320,6 +438,8 @@ async def refresh_events(
             "fetched": len(fetched),
             "events_created": created,
             "events_updated": updated,
+            "events_rejected": rejected,
+            "events_deduplicated": deduplicated,
         },
     )
     return EventRefreshResult(
@@ -327,6 +447,8 @@ async def refresh_events(
         fetched=len(fetched),
         created=created,
         updated=updated,
+        rejected=rejected,
+        deduplicated=deduplicated,
         window_days=window,
     )
 

@@ -191,7 +191,7 @@ def test_inactive_and_out_of_stock_products_are_excluded() -> None:
 
 def test_non_alcohol_inventory_items_are_never_marketing_candidates() -> None:
     whiskey = make_product("WHISKEY")
-    cigarettes = make_product("CIGARETTES", category=ProductCategory.OTHER)
+    cigarettes = make_product("CIGARETTES", category=ProductCategory.UNCLASSIFIED)
     cigarettes.attributes = {"category_group_name": "CIGARETTES"}
 
     result = score(

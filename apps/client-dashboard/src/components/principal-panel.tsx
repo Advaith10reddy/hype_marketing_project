@@ -22,7 +22,7 @@ export function PrincipalPanel() {
   });
 
   if (isPending) {
-    return <div className="h-40 animate-pulse rounded-lg border border-slate-200 bg-white" />;
+    return <div className="h-40 animate-pulse rounded-card border border-line bg-surface" />;
   }
 
   if (error) {
@@ -52,7 +52,7 @@ export function PrincipalPanel() {
             <CardTitle>What lands here next</CardTitle>
           </CardHeader>
           <CardContent>
-            <ul className="list-disc space-y-1 pl-5 text-sm text-slate-600 dark:text-slate-400">
+            <ul className="list-disc space-y-1 pl-5 text-sm text-ink-muted">
               <li>
                 Phase 5 — content calendar: what posted, what is scheduled, how each performed
               </li>
@@ -60,7 +60,7 @@ export function PrincipalPanel() {
               <li>Phase 5 — promo-code redemptions and link clicks</li>
               <li>Phase 5 — what people are saying in the comments, and what needs a reply</li>
             </ul>
-            <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
+            <p className="mt-4 text-sm text-ink-muted">
               Sales impact is reported as correlation against a baseline, clearly labelled — never
               as a causal conversion claim.
             </p>

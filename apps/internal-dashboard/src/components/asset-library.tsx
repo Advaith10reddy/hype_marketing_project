@@ -183,7 +183,7 @@ function AssetCard({
 }) {
   return (
     <Card className="overflow-hidden">
-      <div className="aspect-square bg-slate-100 dark:bg-slate-800">
+      <div className="aspect-square bg-surface-sunken">
         {asset.type === "image" ? (
           // eslint-disable-next-line @next/next/no-img-element -- media lives on the CDN, not in /public
           <img
@@ -192,13 +192,13 @@ function AssetCard({
             className="h-full w-full object-cover"
           />
         ) : (
-          <div className="flex h-full items-center justify-center text-sm text-slate-500">
+          <div className="flex h-full items-center justify-center text-sm text-ink-muted">
             video
           </div>
         )}
       </div>
       <CardContent className="space-y-2">
-        <p className="truncate text-xs text-slate-500" title={asset.filename ?? ""}>
+        <p className="truncate text-xs text-ink-muted" title={asset.filename ?? ""}>
           {asset.filename ?? "—"}
         </p>
         <div className="flex flex-wrap gap-1.5">

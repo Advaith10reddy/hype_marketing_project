@@ -141,9 +141,7 @@ export function IngestionPanel() {
       </div>
 
       <div>
-        <h2 className="mb-3 text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Import history
-        </h2>
+        <h2 className="mb-3 text-sm font-semibold text-ink">Import history</h2>
         {runs.error ? <QueryError error={runs.error} what="import history" /> : null}
         {runs.isPending ? (
           <Skeleton className="h-40 w-full" />
@@ -209,25 +207,25 @@ function UploadCard({
         <CardDescription>{description}</CardDescription>
       </CardHeader>
       <CardContent>
-        <p className="mb-3 font-mono text-xs text-slate-500 dark:text-slate-400">{columns}</p>
+        <p className="mb-3 font-mono text-xs text-ink-muted">{columns}</p>
         {kind === "sales" ? (
           <div className="mb-3 grid grid-cols-2 gap-2">
-            <label className="grid gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+            <label className="grid gap-1 text-xs font-medium text-ink">
               Report starts
               <input
                 type="date"
                 value={periodStart}
                 onChange={(event) => setPeriodStart(event.target.value)}
-                className="rounded border border-slate-300 bg-white px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900"
+                className="rounded border border-line-strong bg-surface px-2 py-1.5 text-sm"
               />
             </label>
-            <label className="grid gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+            <label className="grid gap-1 text-xs font-medium text-ink">
               Report ends
               <input
                 type="date"
                 value={periodEnd}
                 onChange={(event) => setPeriodEnd(event.target.value)}
-                className="rounded border border-slate-300 bg-white px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900"
+                className="rounded border border-line-strong bg-surface px-2 py-1.5 text-sm"
               />
             </label>
           </div>
@@ -270,8 +268,8 @@ function RunRow({
 
   return (
     <>
-      <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-        <Td className="whitespace-nowrap text-slate-500">
+      <tr className="hover:bg-surface-sunken/40">
+        <Td className="whitespace-nowrap text-ink-muted">
           {new Date(run.created_at).toLocaleString()}
         </Td>
         <Td className="capitalize">{run.kind}</Td>
@@ -285,7 +283,7 @@ function RunRow({
             <button
               type="button"
               onClick={() => setOpen((value) => !value)}
-              className="font-medium text-amber-700 underline underline-offset-2 dark:text-amber-500"
+              className="font-medium text-brand-ink underline underline-offset-2"
             >
               {run.rows_failed}
             </button>
@@ -318,8 +316,8 @@ function RunRow({
       </tr>
       {open && errors.length > 0 ? (
         <tr>
-          <Td colSpan={7} className="bg-slate-50 dark:bg-slate-950/40">
-            <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-400">
+          <Td colSpan={7} className="bg-surface-sunken">
+            <ul className="space-y-1 text-xs text-ink-muted">
               {errors.map((error, index) => (
                 <li key={index}>
                   {error.row > 0 ? <span className="font-mono">row {error.row}: </span> : null}

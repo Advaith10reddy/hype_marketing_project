@@ -37,14 +37,18 @@ the first deploy. Terraform ignores image drift afterwards.
    printf '%s' "<supabase-database-url>" | gcloud secrets versions add pourcast-database-url-staging --data-file=-
    ```
 2. Set `database_url_available = "true"` in the environment tfvars and apply again.
-3. Run the migration job, then the seed job:
+
+3. For Westford event discovery, add the client-owned SerpApi key to the
+   `pourcast-events-api-key-<env>` secret, set `events_api_key_available = "true"`, and apply again. The
+   API's success gate limits SerpApi searches to once per 48 hours.
+4. Run the migration job, then the seed job:
    ```bash
    gcloud run jobs execute pourcast-migrate-staging --region us-central1 --wait
    gcloud run jobs execute pourcast-seed-staging    --region us-central1 --wait
    ```
-4. If `cdn_domain` is set, point that domain's A record at the `media_cdn_ip` output and wait for the
+5. If `cdn_domain` is set, point that domain's A record at the `media_cdn_ip` output and wait for the
    managed certificate to go ACTIVE.
-5. Put the `api_url` output into both Vercel projects as `NEXT_PUBLIC_API_BASE_URL`.
+6. Put the `api_url` output into both Vercel projects as `NEXT_PUBLIC_API_BASE_URL`.
 
 ## Notes
 

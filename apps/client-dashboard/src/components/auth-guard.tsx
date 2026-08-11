@@ -131,7 +131,7 @@ function FullPage({ children }: { children: React.ReactNode }) {
 function FullPageMessage({ children }: { children: React.ReactNode }) {
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
-      <p className="text-sm text-slate-500 dark:text-slate-400">{children}</p>
+      <p className="text-sm text-ink-muted">{children}</p>
     </main>
   );
 }

@@ -101,7 +101,7 @@ def test_the_calendar_leads_when_an_occasion_is_in_range() -> None:
 
 
 def test_a_category_only_day_falls_through_to_the_bottle() -> None:
-    """"National Whiskey Day" says nothing about *mood*, so the pack should decide the look."""
+    """ "National Whiskey Day" says nothing about *mood*, so the pack should decide the look."""
     signals = theme_signals(
         holidays=["National Whiskey Day"], theme=None, palette=WARM_DARK_PALETTE
     )
@@ -128,12 +128,8 @@ def test_the_bottle_leads_when_nothing_is_on_the_calendar() -> None:
 
 
 def test_opposite_bottles_on_the_same_quiet_day_get_different_looks() -> None:
-    dark = _direction(
-        category="whiskey", holidays=[], theme=None, palette=WARM_DARK_PALETTE
-    )
-    bright = _direction(
-        category="whiskey", holidays=[], theme=None, palette=COOL_BRIGHT_PALETTE
-    )
+    dark = _direction(category="whiskey", holidays=[], theme=None, palette=WARM_DARK_PALETTE)
+    bright = _direction(category="whiskey", holidays=[], theme=None, palette=COOL_BRIGHT_PALETTE)
     assert dark.archetype != bright.archetype
 
 
@@ -172,8 +168,12 @@ def test_a_fortnight_of_posts_does_not_converge_on_one_look() -> None:
 
 
 def test_selection_is_deterministic_for_the_same_inputs() -> None:
-    first = _direction(category="rum", holidays=["Memorial Day"], theme=None, palette=WARM_DARK_PALETTE)
-    second = _direction(category="rum", holidays=["Memorial Day"], theme=None, palette=WARM_DARK_PALETTE)
+    first = _direction(
+        category="rum", holidays=["Memorial Day"], theme=None, palette=WARM_DARK_PALETTE
+    )
+    second = _direction(
+        category="rum", holidays=["Memorial Day"], theme=None, palette=WARM_DARK_PALETTE
+    )
     assert first.model_dump() == second.model_dump()
 
 

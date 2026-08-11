@@ -85,7 +85,7 @@
 - Meta Graph API — IG + FB publishing and insights.
 - TikTok Content Posting API + TikTok analytics.
 - Holidays: static seeded calendar (US + drinking-adjacent holidays), refreshable.
-- Local events: Ticketmaster Discovery API and/or Eventbrite API, keyed to the store's city.
+- Local events: SerpApi Google Events, scoped to Westford and hard-filtered for adult-safe alcohol relevance.
 - POS: adapter pattern — first implementation is CSV import; POS-specific adapters (Lightspeed/Square/etc.) added later.
 - Creative rendering: Bannerbear (or self-hosted HTML-to-image) for branded templated creatives.
 

@@ -9,6 +9,7 @@ import type {
 } from "@pourcast/api-client";
 import { queryKeys } from "@pourcast/api-client";
 import {
+  ActionBar,
   Alert,
   Badge,
   Button,
@@ -21,6 +22,10 @@ import {
   Input,
   Select,
   Skeleton,
+  Tabs,
+  Textarea,
+  Toolbar,
+  ToolbarSpacer,
 } from "@pourcast/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -33,6 +38,9 @@ import { QueryError } from "./query-error";
 
 const REVIEW_STATUSES = ["draft", "pending_dev_review", "pending_client_review"];
 
+/** Not draft status — what the reviewer has to *do*. Status is shown on each card already. */
+type QueueFilter = "all" | "blocked" | "ready" | "no_media";
+
 const POST_TYPE_OPTIONS: Array<{ value: PostType; label: string }> = [
   { value: "single_image", label: "Single image post" },
   { value: "carousel", label: "Carousel" },
@@ -44,12 +52,19 @@ const POST_TYPE_OPTIONS: Array<{ value: PostType; label: string }> = [
 const CATEGORY_OPTIONS: Array<{ value: ProductCategory; label: string }> = [
   { value: "wine", label: "Wine" },
   { value: "whiskey", label: "Whiskey" },
+  { value: "brandy", label: "Brandy" },
   { value: "tequila", label: "Tequila" },
+  { value: "mezcal", label: "Mezcal" },
   { value: "vodka", label: "Vodka" },
   { value: "beer", label: "Beer" },
+  { value: "cider", label: "Cider" },
   { value: "rum", label: "Rum" },
   { value: "gin", label: "Gin" },
-  { value: "other", label: "Liquor / RTD / other spirits" },
+  { value: "liqueur", label: "Liqueur" },
+  { value: "sake_and_soju", label: "Sake & Soju" },
+  { value: "ready_to_drink", label: "Ready to Drink" },
+  { value: "vermouth", label: "Vermouth" },
+  { value: "moonshine", label: "Moonshine" },
 ];
 
 const GOAL_OPTIONS: Array<{ value: CampaignGoal; label: string }> = [
@@ -110,6 +125,9 @@ export function ApprovalQueue() {
   const [postType, setPostType] = useState<PostType | "auto">("auto");
   const [category, setCategory] = useState<ProductCategory | "auto">("auto");
   const [campaignGoal, setCampaignGoal] = useState<CampaignGoal>("auto");
+  // Blocked is the default view. An operator opening the queue is here to unblock things; the ones
+  // that already pass need no attention until someone chooses to approve them.
+  const [filter, setFilter] = useState<QueueFilter>("blocked");
 
   const drafts = useQuery({
     queryKey: queryKeys.drafts({ queue: true }),
@@ -142,8 +160,26 @@ export function ApprovalQueue() {
     onError: (error: Error) => setNotice(error.message),
   });
 
+  // Filter client-side. The queue is capped at 50 per status, so the whole thing is already in
+  // memory — a round trip to narrow a list the browser is holding would only make it feel slower.
+  const all = drafts.data ?? [];
+  const counts = {
+    all: all.length,
+    blocked: all.filter((draft) => draft.compliance_status === "failed").length,
+    ready: all.filter((draft) => draft.compliance_status === "passed" && !draft.needs_manual_asset)
+      .length,
+    no_media: all.filter((draft) => draft.needs_manual_asset).length,
+  };
+  const visible = all.filter((draft) => {
+    if (filter === "blocked") return draft.compliance_status === "failed";
+    if (filter === "ready")
+      return draft.compliance_status === "passed" && !draft.needs_manual_asset;
+    if (filter === "no_media") return draft.needs_manual_asset;
+    return true;
+  });
+
   return (
-    <div className="grid gap-6">
+    <div className="space-y-6">
       {notice ? <Alert tone="info">{notice}</Alert> : null}
 
       <Card>
@@ -199,7 +235,7 @@ export function ApprovalQueue() {
           <Button onClick={() => generate.mutate()} disabled={generate.isPending}>
             {generate.isPending ? "Generating…" : "Run the engine"}
           </Button>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-ink-muted">
             Auto uses sales, stock, margin, history, and the holiday calendar. Image availability
             currently limits local image testing to products with matching SKU cutouts. Nothing
             publishes automatically.
@@ -211,11 +247,45 @@ export function ApprovalQueue() {
 
       {drafts.isPending ? (
         <Skeleton className="h-72 w-full" />
-      ) : drafts.data && drafts.data.length > 0 ? (
-        <div className="grid gap-6">
-          {drafts.data.map((draft) => (
-            <DraftCard key={draft.id} draft={draft} onChanged={invalidate} onNotice={setNotice} />
-          ))}
+      ) : all.length > 0 ? (
+        <div className="space-y-4">
+          {/* Blocked first, because that is the work. The count on each tab is the whole point:
+              the old select control made the operator pick a filter to discover how many there
+              were, which is the wrong way round. */}
+          <Toolbar>
+            <Tabs
+              value={filter}
+              onChange={(id) => setFilter(id as QueueFilter)}
+              items={[
+                { id: "blocked", label: "Blocked", count: counts.blocked },
+                { id: "ready", label: "Ready to approve", count: counts.ready },
+                { id: "no_media", label: "Needs media", count: counts.no_media },
+                { id: "all", label: "All", count: counts.all },
+              ]}
+            />
+            <ToolbarSpacer />
+            <Button size="sm" variant="ghost" onClick={invalidate}>
+              Refresh
+            </Button>
+          </Toolbar>
+
+          {visible.length > 0 ? (
+            visible.map((draft) => (
+              <DraftCard key={draft.id} draft={draft} onChanged={invalidate} onNotice={setNotice} />
+            ))
+          ) : (
+            <Card>
+              <EmptyState
+                title="Nothing in this filter"
+                hint="Other drafts are waiting under a different tab."
+                action={
+                  <Button size="sm" variant="secondary" onClick={() => setFilter("all")}>
+                    Show all {counts.all}
+                  </Button>
+                }
+              />
+            </Card>
+          )}
         </div>
       ) : (
         <Card>
@@ -253,7 +323,16 @@ function DraftCard({
   const selectedAssets = assetIds
     .map((assetId) => assets.data?.items.find((asset) => asset.id === assetId))
     .filter((asset) => asset !== undefined);
-  const imageUrls = selectedAssets.map((asset) => asset.storage_url);
+  // Split by media type rather than by post type: a draft's attachments are the source of truth for
+  // what it actually has, and a reel whose clip failed may still be carrying a fallback still.
+  const imageUrls = selectedAssets
+    .filter((asset) => !String(asset.content_type ?? "").startsWith("video/"))
+    .map((asset) => asset.storage_url);
+  const videoUrls = selectedAssets
+    .filter((asset) => String(asset.content_type ?? "").startsWith("video/"))
+    .map((asset) => asset.storage_url);
+
+  const isVideoPost = draft.post_type === "reel" || draft.post_type === "video";
   const generatedArtworkAwaitingReview = selectedAssets.some(
     (asset) => asset.source === "ai_generated" && asset.rights_status !== "cleared",
   );
@@ -270,6 +349,9 @@ function DraftCard({
   const canApprove =
     draft.compliance_status === "passed" && !draft.needs_manual_asset && blocking.length === 0;
 
+  const rawRemovals = draft.generation_meta?.compliance_sanitizer;
+  const sanitizerRemovals = Array.isArray(rawRemovals) ? rawRemovals.map(String) : [];
+
   const run = (label: string, action: () => Promise<unknown>) =>
     action()
       .then(() => {
@@ -284,6 +366,17 @@ function DraftCard({
       onNotice("Compliance re-checked.");
       onChanged();
     },
+  });
+
+  const generateVideo = useMutation({
+    mutationFn: () => api.generateDraftVideo(draft.id),
+    onSuccess: () => {
+      onNotice("Video generated. Watch it end to end, then clear its rights before approving.");
+      onChanged();
+    },
+    // The error surfaces verbatim: "no video model configured" and "the provider timed out" need
+    // different actions from the operator, and a generic failure message hides which one happened.
+    onError: (error: Error) => onNotice(error.message),
   });
 
   const clearGeneratedArtwork = useMutation({
@@ -334,8 +427,10 @@ function DraftCard({
             {draft.needs_manual_asset ? (
               <Badge tone="warning">
                 {generatedArtworkAwaitingReview
-                  ? "artwork review"
-                  : draft.post_type === "reel" || draft.post_type === "video"
+                  ? isVideoPost
+                    ? "video review"
+                    : "artwork review"
+                  : isVideoPost
                     ? "needs video"
                     : "needs image"}
               </Badge>
@@ -347,7 +442,29 @@ function DraftCard({
 
       <CardContent className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="space-y-4">
-          <PlatformPreview draft={draft} imageUrls={imageUrls} />
+          <PlatformPreview draft={draft} imageUrls={imageUrls} videoUrls={videoUrls} />
+
+          {/* Reels are written without a clip on purpose — a Sora call takes the better part of a
+              minute, which is far too long to hold the draft-creation request open. This is where
+              the operator asks for one, and where a draft generated before video was configured
+              gets filled in rather than thrown away and regenerated. */}
+          {isVideoPost ? (
+            <div className="flex flex-wrap items-center gap-3 rounded-control border border-line bg-surface-sunken px-3 py-2.5">
+              <Button
+                size="sm"
+                variant={videoUrls.length > 0 ? "secondary" : "primary"}
+                loading={generateVideo.isPending}
+                onClick={() => generateVideo.mutate()}
+              >
+                {videoUrls.length > 0 ? "Regenerate video" : "Generate video"}
+              </Button>
+              <p className="text-xs text-ink-muted">
+                {generateVideo.isPending
+                  ? "Filming — this takes around two minutes. Leave this page open."
+                  : "Generates an 8-second vertical clip from this draft's art direction."}
+              </p>
+            </div>
+          ) : null}
 
           {missingCutout ? (
             <Alert tone="warning" title="The selected product needs an image">
@@ -396,14 +513,14 @@ function DraftCard({
           ) : null}
 
           {typeof draft.generation_meta?.decision_rationale === "string" ? (
-            <p className="rounded-md bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-950/40 dark:text-slate-400">
+            <p className="rounded-control bg-surface-sunken p-3 text-xs text-ink-muted">
               <span className="font-semibold">Why this bottle: </span>
               {String(draft.generation_meta.decision_rationale)}
             </p>
           ) : null}
 
           {creative?.direction ? (
-            <div className="space-y-3 rounded-md border border-slate-200 p-4 text-sm dark:border-slate-800">
+            <div className="space-y-3 rounded-control border border-line p-4 text-sm">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold">Creative direction</span>
                 {creative.direction.archetype ? (
@@ -419,44 +536,38 @@ function DraftCard({
               <div>
                 <p className="font-medium">{creative.direction.concept_title}</p>
                 {creative.direction.visual_story ? (
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                    {creative.direction.visual_story}
-                  </p>
+                  <p className="mt-1 text-xs text-ink-muted">{creative.direction.visual_story}</p>
                 ) : null}
               </div>
               {creative.direction.palette && creative.direction.palette.length > 0 ? (
                 <div className="flex items-center gap-2">
-                  <span className="text-xs text-slate-500">Bottle-led palette</span>
+                  <span className="text-xs text-ink-muted">Bottle-led palette</span>
                   {creative.direction.palette.map((color) => (
                     <span
                       key={color}
-                      className="h-5 w-5 rounded-full border border-white shadow ring-1 ring-slate-300"
+                      className="h-5 w-5 rounded-full border border-white shadow ring-1 ring-line-strong"
                       style={{ backgroundColor: color }}
                       title={color}
                     />
                   ))}
                 </div>
               ) : null}
-              <div className="grid gap-2 text-xs text-slate-600 sm:grid-cols-2 dark:text-slate-400">
+              <div className="grid gap-2 text-xs text-ink-muted sm:grid-cols-2">
                 {creative.direction.holiday_connection ? (
                   <p>
-                    <span className="font-medium text-slate-800 dark:text-slate-200">
-                      Occasion:{" "}
-                    </span>
+                    <span className="font-medium text-ink">Occasion: </span>
                     {creative.direction.holiday_connection}
                   </p>
                 ) : null}
                 {creative.direction.category_connection ? (
                   <p>
-                    <span className="font-medium text-slate-800 dark:text-slate-200">
-                      Category:{" "}
-                    </span>
+                    <span className="font-medium text-ink">Category: </span>
                     {creative.direction.category_connection}
                   </p>
                 ) : null}
               </div>
               {creative.slides && creative.slides.length > 1 ? (
-                <ol className="flex flex-wrap gap-2 text-xs text-slate-500">
+                <ol className="flex flex-wrap gap-2 text-xs text-ink-muted">
                   {creative.slides.map((slide, index) => (
                     <li key={slide.asset_id ?? index}>
                       {slide.index ?? index + 1}. {slide.beat ?? "campaign frame"}
@@ -468,7 +579,7 @@ function DraftCard({
           ) : null}
 
           {decision ? (
-            <div className="space-y-3 rounded-md border border-slate-200 p-4 text-sm dark:border-slate-800">
+            <div className="space-y-3 rounded-control border border-line p-4 text-sm">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold">Commercial decision</span>
                 {decision.selected_category ? (
@@ -481,7 +592,7 @@ function DraftCard({
               </div>
 
               {selectedRecommendation?.metrics ? (
-                <div className="grid grid-cols-2 gap-2 text-xs text-slate-600 sm:grid-cols-4 dark:text-slate-400">
+                <div className="grid grid-cols-2 gap-2 text-xs text-ink-muted sm:grid-cols-4">
                   <Metric label="Stock" value={selectedRecommendation.metrics.stock_on_hand} />
                   <Metric
                     label="30-day sales"
@@ -501,13 +612,13 @@ function DraftCard({
 
               {rankedProducts.length > 0 ? (
                 <details>
-                  <summary className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <summary className="cursor-pointer text-xs font-medium text-ink">
                     View the top {rankedProducts.length} product recommendations
                   </summary>
-                  <ol className="mt-2 space-y-2 text-xs text-slate-600 dark:text-slate-400">
+                  <ol className="mt-2 space-y-2 text-xs text-ink-muted">
                     {rankedProducts.map((candidate, index) => (
                       <li key={candidate.product_id ?? candidate.sku ?? index}>
-                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                        <span className="font-medium text-ink">
                           {index + 1}. {candidate.name ?? candidate.sku}
                         </span>{" "}
                         ({candidate.category}, score {candidate.score?.toFixed(2) ?? "-"})
@@ -523,11 +634,10 @@ function DraftCard({
           {editing ? (
             <div className="space-y-2">
               <Field label="Caption">
-                <textarea
+                <Textarea
                   value={caption}
                   onChange={(event) => setCaption(event.target.value)}
                   rows={8}
-                  className="block w-full rounded-md border-0 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm ring-1 ring-inset ring-slate-300 focus:ring-2 focus:ring-inset focus:ring-amber-600 dark:bg-slate-900 dark:text-slate-100 dark:ring-slate-700"
                 />
               </Field>
               <div className="flex gap-2">
@@ -554,6 +664,18 @@ function DraftCard({
         </div>
 
         <div className="space-y-4">
+          {/* What the generation-time sanitiser had to strip. A silent rewrite of a
+              regulated-category post is not acceptable, so the reviewer sees every removal. */}
+          {sanitizerRemovals.length > 0 ? (
+            <Alert tone="info" title="Copy was cleaned before review">
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
+                {sanitizerRemovals.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </Alert>
+          ) : null}
+
           <CompliancePanel report={draft.compliance_report} />
 
           <div className="space-y-2">
@@ -578,19 +700,11 @@ function DraftCard({
             </Button>
           </div>
 
-          <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-            <Button size="sm" variant="secondary" onClick={() => check.mutate()}>
-              Re-check
-            </Button>
-            {draft.status === "draft" ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => run("Sent to review.", () => api.submitDraft(draft.id))}
-              >
-                Send to review
-              </Button>
-            ) : null}
+          {/* The decision travels with the reviewer. A draft card is tall — creative preview,
+              caption, compliance report, decision rationale — and the buttons used to sit at the
+              very bottom, so reading the caption meant scrolling past the thing you were about to
+              act on and then scrolling back. */}
+          <ActionBar>
             <Button
               size="sm"
               disabled={!canApprove}
@@ -606,15 +720,27 @@ function DraftCard({
             >
               Reject
             </Button>
-          </div>
+            {draft.status === "draft" ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => run("Sent to review.", () => api.submitDraft(draft.id))}
+              >
+                Send to review
+              </Button>
+            ) : null}
+            <Button size="sm" variant="ghost" onClick={() => check.mutate()}>
+              Re-check
+            </Button>
 
-          {!canApprove ? (
-            <p className="text-xs text-red-700 dark:text-red-400">
-              {draft.needs_manual_asset
-                ? "Attach a cleared asset before this can be approved."
-                : "Approval is blocked until every compliance check passes. The server enforces this."}
-            </p>
-          ) : null}
+            {!canApprove ? (
+              <p className="w-full text-xs text-danger-ink sm:w-auto">
+                {draft.needs_manual_asset
+                  ? "Attach a cleared asset before this can be approved."
+                  : "Blocked until every compliance check passes. The server enforces this."}
+              </p>
+            ) : null}
+          </ActionBar>
         </div>
       </CardContent>
     </Card>
@@ -636,11 +762,9 @@ function Metric({
 }) {
   const text = value === null || value === undefined || value === "" ? "-" : String(value);
   return (
-    <div className="rounded bg-slate-50 p-2 dark:bg-slate-950/50">
+    <div className="rounded-control bg-surface-sunken p-2">
       <span className="block text-[11px] uppercase tracking-wide">{label}</span>
-      <span className="font-semibold text-slate-900 dark:text-slate-100">
-        {money && text !== "-" ? `$${text}` : text}
-      </span>
+      <span className="font-semibold text-ink">{money && text !== "-" ? `$${text}` : text}</span>
     </div>
   );
 }

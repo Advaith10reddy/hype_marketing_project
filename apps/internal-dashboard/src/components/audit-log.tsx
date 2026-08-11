@@ -40,15 +40,15 @@ export function AuditLogView() {
             <Tbody>
               {entries.data.items.map((entry) => (
                 <tr key={entry.id}>
-                  <Td className="whitespace-nowrap text-slate-500">
+                  <Td className="whitespace-nowrap text-ink-muted">
                     {new Date(entry.created_at).toLocaleString()}
                   </Td>
                   <Td className="font-medium">{entry.action.replace(/_/g, " ")}</Td>
-                  <Td className="font-mono text-xs text-slate-500">
+                  <Td className="font-mono text-xs text-ink-muted">
                     {entry.entity_type}
                     {entry.entity_id ? ` · ${entry.entity_id.slice(0, 8)}` : ""}
                   </Td>
-                  <Td className="text-xs text-slate-600 dark:text-slate-400">
+                  <Td className="text-xs text-ink-muted">
                     {Object.entries(entry.detail ?? {})
                       .map(([key, value]) => `${key}: ${String(value)}`)
                       .join(", ")}

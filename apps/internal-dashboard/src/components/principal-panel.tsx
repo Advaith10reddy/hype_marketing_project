@@ -22,7 +22,7 @@ export function PrincipalPanel() {
   });
 
   if (isPending) {
-    return <div className="h-40 animate-pulse rounded-lg border border-slate-200 bg-white" />;
+    return <div className="h-40 animate-pulse rounded-card border border-line bg-surface" />;
   }
 
   if (error) {
@@ -52,13 +52,13 @@ export function PrincipalPanel() {
             <CardTitle>What lands here next</CardTitle>
           </CardHeader>
           <CardContent>
-            <ul className="list-disc space-y-1 pl-5 text-sm text-slate-600 dark:text-slate-400">
+            <ul className="list-disc space-y-1 pl-5 text-sm text-ink-muted">
               <li>Phase 3 — approval queue with per-platform previews and the compliance gate</li>
               <li>Phase 3 — prompt-a-campaign</li>
               <li>Phase 4 — schedule and publish controls</li>
               <li>Phase 4 — audit log and calendar</li>
             </ul>
-            <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
+            <p className="mt-4 text-sm text-ink-muted">
               No content publishes without a human approving it here. That gate is permanent.
             </p>
           </CardContent>

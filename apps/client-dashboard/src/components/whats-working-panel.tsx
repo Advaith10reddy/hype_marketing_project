@@ -70,7 +70,7 @@ export function WhatsWorkingPanel() {
                     {working.data.headlines.map((line) => (
                       <li
                         key={line}
-                        className="rounded-md bg-slate-50 p-3 text-sm text-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                        className="rounded-control bg-surface-sunken p-3 text-sm text-ink"
                       >
                         {line}
                       </li>
@@ -85,9 +85,9 @@ export function WhatsWorkingPanel() {
                 )}
 
                 {working.data.best_posting_hour_label ? (
-                  <p className="mt-4 text-sm text-slate-600 dark:text-slate-400">
+                  <p className="mt-4 text-sm text-ink-muted">
                     Best time of day so far:{" "}
-                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    <span className="font-semibold text-ink">
                       {working.data.best_posting_hour_label}
                     </span>{" "}
                     (your local time). We use this as a suggestion when scheduling — it is not a
@@ -122,12 +122,10 @@ export function WhatsWorkingPanel() {
                       <Tbody>
                         {working.data.rollups.map((rollup) => (
                           <tr key={`${rollup.dimension}-${rollup.value}`}>
-                            <Td className="text-slate-500">
+                            <Td className="text-ink-muted">
                               {DIMENSION_LABELS[rollup.dimension] ?? rollup.dimension}
                             </Td>
-                            <Td className="font-medium capitalize text-slate-900 dark:text-slate-100">
-                              {rollup.label}
-                            </Td>
+                            <Td className="font-medium capitalize text-ink">{rollup.label}</Td>
                             <Td className="text-right tabular-nums">
                               {rollup.avg_engagement_rate ? `${rollup.avg_engagement_rate}%` : "—"}
                             </Td>
@@ -137,7 +135,9 @@ export function WhatsWorkingPanel() {
                             <Td className="text-right tabular-nums">
                               {rollup.sample_size}
                               {rollup.reliable ? null : (
-                                <span className="ml-1 text-xs text-slate-400">too few to call</span>
+                                <span className="ml-1 text-xs text-ink-subtle">
+                                  too few to call
+                                </span>
                               )}
                             </Td>
                           </tr>
@@ -146,7 +146,7 @@ export function WhatsWorkingPanel() {
                     </Table>
                   </TableWrap>
                 ) : (
-                  <p className="text-sm text-slate-500">
+                  <p className="text-sm text-ink-muted">
                     Nothing measured yet. This fills in as posts go out.
                   </p>
                 )}

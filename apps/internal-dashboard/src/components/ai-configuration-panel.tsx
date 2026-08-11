@@ -13,6 +13,7 @@ import {
   Input,
   Select,
   Skeleton,
+  Textarea,
 } from "@pourcast/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -339,8 +340,8 @@ function VertexFields({
         onChange={(value) => update("vertex_image_model", value)}
       />
       <Field label="Service-account JSON (optional)" className="md:col-span-2">
-        <textarea
-          className="min-h-36 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 shadow-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+        <Textarea
+          className="min-h-36 font-mono text-xs"
           value={form.vertex_service_account_json}
           onChange={(event) => update("vertex_service_account_json", event.target.value)}
           placeholder={
@@ -467,5 +468,5 @@ function ProviderExplanation({
     custom: "Uses an endpoint that implements the OpenAI Responses and Images API shapes.",
     environment: `Uses the API server environment configuration (${environment ?? "auto"}).`,
   };
-  return <p className="self-end text-sm text-slate-500 md:col-span-2">{descriptions[provider]}</p>;
+  return <p className="self-end text-sm text-ink-muted md:col-span-2">{descriptions[provider]}</p>;
 }

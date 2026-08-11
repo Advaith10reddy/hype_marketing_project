@@ -22,12 +22,21 @@ from app.core.db import Base, JSONType, TimestampMixin, UUIDPrimaryKeyMixin, pg_
 class ProductCategory(StrEnum):
     WINE = "wine"
     WHISKEY = "whiskey"
+    BRANDY = "brandy"
     TEQUILA = "tequila"
+    MEZCAL = "mezcal"
     VODKA = "vodka"
     BEER = "beer"
+    CIDER = "cider"
     RUM = "rum"
     GIN = "gin"
-    OTHER = "other"
+    LIQUEUR = "liqueur"
+    SAKE_AND_SOJU = "sake_and_soju"
+    READY_TO_DRINK = "ready_to_drink"
+    VERMOUTH = "vermouth"
+    MOONSHINE = "moonshine"
+    NON_ALCOHOLIC = "non_alcoholic"
+    UNCLASSIFIED = "unclassified"
 
 
 class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):

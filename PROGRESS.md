@@ -45,7 +45,7 @@ Notes: Catalogue with computed margin and stock/sales signals; `PosAdapter` inte
 CSV adapter and stubs for Lightspeed/Square/Korona; idempotent, auditable ingestion with row-level
 errors; derived metrics (latest stock, velocity, mover class, stock bands, days of cover) exposed as
 the service functions Phase 2 will reuse; day-of-week themes; a rule-generated holiday calendar with
-relevance mappings; Ticketmaster events with a daily Cloud Scheduler refresh; media asset library with
+relevance mappings; safety-gated SerpApi events with a 48-hour refresh; media asset library with
 the cleared-rights publishing gate. Five new operator screens.
 
 - [x] Uploading a sample inventory CSV creates `inventory_snapshots` and an `ingestion_runs` row;
@@ -55,7 +55,7 @@ the cleared-rights publishing gate. Five new operator screens.
 - [x] Themes are seeded and editable; changes persist per org
 - [x] Upcoming holidays and local events are queryable for the org's city; the refresh job dedupes —
       _dedupe and org-scoped querying are covered by tests against a fake provider; the live
-      Ticketmaster call needs the client's API key_
+      SerpApi call needs the client's API key_
 - [x] An image can be uploaded, lands in storage, gets an `assets` row with a working public URL and a
       rights status — _verified against the local storage backend; GCS needs the bucket from Phase 0_
 - [x] The publishable-asset helper rejects `unverified`/`scraped` and accepts `cleared`

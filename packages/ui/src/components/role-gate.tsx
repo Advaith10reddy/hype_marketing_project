@@ -26,7 +26,7 @@ export function RoleGate({ principal, allowed, children }: RoleGateProps) {
       <CardHeader>
         <CardTitle>This account cannot access this dashboard</CardTitle>
       </CardHeader>
-      <CardContent className="text-sm text-slate-600 dark:text-slate-400">
+      <CardContent className="text-sm text-ink-muted ">
         <p>
           You are signed in as <span className="font-mono">{principal.email}</span> with the role{" "}
           <span className="font-mono">{principal.role}</span>, which is not permitted here.

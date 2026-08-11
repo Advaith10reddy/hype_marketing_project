@@ -31,7 +31,7 @@ Fill the `Owner account` and `Where it lives` columns with real references as ea
 | TikTok developer app                     | Client                       | `TBD`                   | TikTok developer portal                                                    | collaborator        | ☐ Phase 4 |
 | TikTok tokens                            | Client                       | —                       | Secret Manager `pourcast-tiktok-*-<env>`                                   | via IAM             | ☐ Phase 4 |
 | LLM API key (OpenAI — see DECISIONS.md)  | Client billing               | `TBD`                   | Secret Manager `pourcast-llm-api-key-<env>`                                | via IAM             | ⚠ Phase 2 |
-| Events API key (Ticketmaster/Eventbrite) | Client billing               | `TBD`                   | Secret Manager `pourcast-events-api-key-<env>`                             | via IAM             | ☐ Phase 1 |
+| Events API key (SerpApi)                 | Client billing               | `TBD`                   | Secret Manager `pourcast-events-api-key-<env>`                             | via IAM             | ☐ Phase 1 |
 | Creative renderer key                    | Client billing               | `TBD`                   | Secret Manager `pourcast-renderer-api-key-<env>`                           | via IAM             | ☐ Phase 2 |
 | Source repository                        | Client (transferred at exit) | `TBD`                   | GitHub                                                                     | contributors        | ☐         |
 | Domain / privacy-policy URL              | Client                       | `TBD`                   | Client registrar                                                           | configured by us    | ☐         |
@@ -42,7 +42,7 @@ Fill the `Owner account` and `Where it lives` columns with real references as ea
   Before production, the client must create their own key on their own billing and add it to
   `pourcast-llm-api-key-<env>`. An agency-owned key is exactly the lock-in this document exists to
   prevent: on exit, that key leaves with us and content generation stops.
-- ⚠ **Events provider key.** Same reasoning for `pourcast-events-api-key-<env>` (Ticketmaster).
+- ⚠ **Events provider key.** Same reasoning for `pourcast-events-api-key-<env>` (SerpApi).
   Optional — the system runs without it, just with no local-events signal.
 - ⚠ **Meta comment-reply permission.** Sending replies from the Replies screen needs
   `instagram_manage_comments` (and `pages_manage_engagement` for the Facebook Page) on the client's Meta
@@ -153,8 +153,9 @@ the `/me` principal; the Cloud Scheduler job `pourcast-demo-<env>` shows a 200 i
 
 ## 5. Operations runbook
 
-- **Daily flow** — Cloud Scheduler runs, in order: `refresh-events` (09:00 UTC), `compute-rollups`
-  (03:30), `apply-optimization` (04:00), `plan-day` (06:30). By the time anyone opens the console there
+- **Daily flow** — Cloud Scheduler runs `compute-rollups` (03:30), `apply-optimization` (04:00),
+  `refresh-events` (05:00), and `plan-day` (06:30). The event endpoint's success ledger makes the
+  actual SerpApi search run once per 48 hours. By the time anyone opens the console there
   are drafts waiting in the approval queue, scored with that morning's figures. `dispatch-due-jobs` ticks
   every 15 minutes; `collect-insights`, `collect-comments`, `analyze-comments`, and `draft-replies` run
   every few hours. Every job is idempotent — re-running one is always safe.
@@ -204,7 +205,7 @@ No proprietary formats: everything is Postgres + plain image/video objects.
 | Google Cloud                       | Run, SQL, Storage/CDN, Tasks, Scheduler, Secret Manager | Client           | Infra-level; Terraform documents everything      |
 | Vercel                             | Frontend hosting                                        | Client           | Yes — Next.js runs anywhere (Cloud Run included) |
 | Anthropic                          | Content generation + sentiment (Phase 2)                | Client           | Yes — behind the LLM interface                   |
-| Ticketmaster / Eventbrite          | Local events (Phase 1)                                  | Client           | Yes — behind the events interface                |
+| SerpApi Google Events              | Local event discovery (Phase 1)                         | Client           | Yes — behind the events interface                |
 | Bannerbear or self-hosted renderer | Templated creatives (Phase 2)                           | Client           | Yes — behind the renderer interface              |
 | Meta Graph API                     | IG + FB publishing (Phase 4)                            | Client (no cost) | No — platform                                    |
 | TikTok Content Posting API         | TikTok publishing (Phase 4)                             | Client (no cost) | No — platform                                    |

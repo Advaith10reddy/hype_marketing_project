@@ -31,6 +31,39 @@ MAX_HASHTAGS = 30
 DEFAULT_AGE_DISCLAIMER = "21+ only."
 DEFAULT_RESPONSIBILITY_LINE = "Please drink responsibly."
 
+#: The words that introduce a price. They are folded into the patterns rather than stripped in a
+#: second pass, so a removal takes the whole phrase atomically: deleting only the number out of
+#: "Yours for $24.99." leaves "Yours for." — compliant, and not English. Matching them separately was
+#: worse still, because "only" also appears in "21+ only." and stripping it there breaks the
+#: age disclaimer the checker is about to look for.
+_PRICE_LEAD = (
+    r"(?:(?<!\w)(?:for|at|just|only|now|from|starting\s+at|priced\s+at|price[sd]?\s+at|"
+    r"retails?\s+(?:at|for)|yours\s+for)\s+)?"
+)
+
+#: Any way a shelf price can appear in copy. A false positive costs a reviewer one edit; a price
+#: sitting next to a purchase prompt is exactly the pattern Meta reads as an unverified alcohol
+#: transaction, and that costs a licensed retailer their business account.
+#:
+#: Bottle specs are numbers but not money, so "43% ABV", "750ml", "aged 12 years" and "only 2 left"
+#: must never match. That is why the branch with no currency marker at all insists on a two-decimal
+#: fraction — the shape a price takes when it is written without a symbol.
+PRICE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # $24, $24.99, $1,299 — with or without a space after the sign.
+    re.compile(_PRICE_LEAD + r"\$\s?\d[\d,]*(?:\.\d{1,2})?", re.IGNORECASE),
+    # 24 dollars / 24 bucks / 24 USD
+    re.compile(
+        _PRICE_LEAD + r"(?<!\w)\d[\d,]*(?:\.\d{1,2})?\s?(?:dollars?|bucks?|usd)(?!\w)",
+        re.IGNORECASE,
+    ),
+    # priced at 24.99 / just 19.99 / retails for 30.00 — no symbol, so a cents fraction is required.
+    re.compile(
+        r"(?<!\w)(?:priced\s+at|price[sd]?\s+at|retails?\s+(?:at|for)|just|only|yours\s+for|now)"
+        r"\s+\d[\d,]*\.\d{2}(?!\w)",
+        re.IGNORECASE,
+    ),
+)
+
 
 @dataclass(slots=True)
 class CheckResult:
@@ -86,6 +119,9 @@ class ComplianceConfig:
     unsupported_claims: tuple[str, ...] = rule_lists.UNSUPPORTED_CLAIMS
     pregnancy: tuple[str, ...] = rule_lists.PREGNANCY
     tiktok_sensitive: tuple[str, ...] = rule_lists.TIKTOK_SENSITIVE
+    direct_commerce: tuple[str, ...] = rule_lists.DIRECT_COMMERCE
+    purchase_prompt: tuple[str, ...] = rule_lists.PURCHASE_PROMPT
+    ai_tells: tuple[str, ...] = rule_lists.AI_TELLS
 
     @classmethod
     def from_settings(cls, raw: dict[str, Any] | None) -> ComplianceConfig:
@@ -121,6 +157,9 @@ class ComplianceConfig:
             unsupported_claims=resolve("unsupported_claims", rule_lists.UNSUPPORTED_CLAIMS),
             pregnancy=resolve("pregnancy", rule_lists.PREGNANCY),
             tiktok_sensitive=resolve("tiktok_sensitive", rule_lists.TIKTOK_SENSITIVE),
+            direct_commerce=resolve("direct_commerce", rule_lists.DIRECT_COMMERCE),
+            purchase_prompt=resolve("purchase_prompt", rule_lists.PURCHASE_PROMPT),
+            ai_tells=resolve("ai_tells", rule_lists.AI_TELLS),
         )
 
 
@@ -268,6 +307,25 @@ def check_draft(content: DraftContent, config: ComplianceConfig) -> ComplianceRe
         )
     )
 
+    # --- Brand awareness, not direct sales ----------------------------------
+    # Meta prohibits peer-to-peer alcohol commerce and unverified transactions arranged inside a post
+    # or a DM. The account is positioned around discovery, education, and foot traffic; any real
+    # transaction happens on an external storefront behind a 21+ age gate.
+    checks.append(
+        _keyword_check(
+            rule_lists.RULE_NO_DIRECT_COMMERCE,
+            text,
+            config.direct_commerce,
+            "Meta prohibits arranging an alcohol transaction in a post or a DM. Point readers to the "
+            "store or to the age-gated site in the bio instead.",
+        )
+    )
+    checks.append(_price_check(text))
+    checks.append(_purchase_prompt_check(text, config))
+
+    # --- Does it read as written by a machine? ------------------------------
+    checks.append(_ai_tell_check(text, config))
+
     # --- Assets -------------------------------------------------------------
     checks.append(_asset_check(content))
 
@@ -351,6 +409,14 @@ def check_reply(content: ReplyContent, config: ComplianceConfig) -> ComplianceRe
             config.pregnancy,
             "A reply must not encourage drinking during pregnancy.",
         ),
+        _keyword_check(
+            rule_lists.RULE_NO_DIRECT_COMMERCE,
+            text,
+            config.direct_commerce,
+            "A reply must never arrange a sale. Answering 'DM us and we'll sort it out' is the exact "
+            "peer-to-peer transaction Meta prohibits — send them in-store or to the bio link.",
+        ),
+        _price_check(text),
         _reply_length_check(text),
     ]
 
@@ -374,6 +440,85 @@ def _reply_length_check(text: str) -> CheckResult:
         passed=not problems,
         matched=problems,
         detail="A reply should answer the question in a sentence or two." if problems else None,
+    )
+
+
+def find_price_mentions(text: str) -> list[str]:
+    """Every price-shaped fragment in the text, de-duplicated in first-seen order."""
+    if not text:
+        return []
+
+    found: list[str] = []
+    for pattern in PRICE_PATTERNS:
+        for match in pattern.findall(text):
+            fragment = match.strip()
+            if fragment and fragment not in found:
+                found.append(fragment)
+    return found
+
+
+def _price_check(text: str) -> CheckResult:
+    """No shelf price in published copy.
+
+    A price next to a purchase prompt is what turns a brand-awareness post into an offer to sell, and
+    that is the reading of an Instagram alcohol post that gets an account actioned. Availability is
+    the safe substitute: *where* it is, never *what it costs*.
+    """
+    matched = find_price_mentions(text)
+    return CheckResult(
+        rule=rule_lists.RULE_NO_PRICE_IN_COPY,
+        passed=not matched,
+        matched=matched,
+        detail=(
+            "Prices do not belong in social copy for alcohol. Say where it is available instead, and "
+            "let the age-gated site in the bio carry the price."
+            if matched
+            else None
+        ),
+    )
+
+
+def _purchase_prompt_check(text: str, config: ComplianceConfig) -> CheckResult:
+    """Advisory: a purchase prompt is fine only if it lands on an age-gated checkout.
+
+    "Shop now" over a bio link to a 21+ storefront is ordinary retail, so this must not block — but
+    the reviewer is the only one who knows where that link actually goes.
+    """
+    matched = find_terms(text, config.purchase_prompt)
+    return CheckResult(
+        rule=rule_lists.RULE_PURCHASE_PROMPT,
+        passed=not matched,
+        matched=matched,
+        advisory=True,
+        detail=(
+            "This reads as a purchase prompt. It is only safe if it sends the reader to an external "
+            "site with a 21+ age gate before checkout — never to a DM, a comment, or a native shop tag."
+            if matched
+            else None
+        ),
+    )
+
+
+def _ai_tell_check(text: str, config: ComplianceConfig) -> CheckResult:
+    """Advisory: the copy contains stock AI-marketing phrasing.
+
+    Quality, not legality, so it must never block — a reviewer who disagrees should be able to ship
+    the post. It exists because the failure it catches is invisible until the post is live: nothing
+    about "Elevate your evening with the perfect bottle" looks wrong in a review screen, and it is
+    still the sentence that makes a shop's feed read like every other automated alcohol account.
+    """
+    matched = find_terms(text, config.ai_tells)
+    return CheckResult(
+        rule=rule_lists.RULE_COPY_READS_AS_AI,
+        passed=not matched,
+        matched=matched,
+        advisory=True,
+        detail=(
+            "This is stock AI-marketing phrasing. Swap it for something concrete about this bottle "
+            "or this shop — a region, a cask, a pairing, a shelf. Rewriting or regenerating both work."
+            if matched
+            else None
+        ),
     )
 
 

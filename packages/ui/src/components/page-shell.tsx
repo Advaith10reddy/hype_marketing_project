@@ -21,20 +21,18 @@ export function PageShell({
   className,
 }: PageShellProps) {
   return (
-    <div className={cn("min-h-screen bg-slate-50 dark:bg-slate-950", className)}>
-      <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+    <div className={cn("min-h-screen bg-surface-sunken ", className)}>
+      <header className="border-b border-line bg-surface ">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-5">
           <div>
             {eyebrow ? (
-              <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-500">
+              <p className="text-xs font-semibold uppercase tracking-wider text-brand-ink ">
                 {eyebrow}
               </p>
             ) : null}
-            <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">{title}</h1>
+            <h1 className="text-lg font-semibold text-ink ">{title}</h1>
             {description ? (
-              <p className="mt-1 max-w-2xl text-sm text-slate-500 dark:text-slate-400">
-                {description}
-              </p>
+              <p className="mt-1 max-w-2xl text-sm text-ink-muted ">{description}</p>
             ) : null}
           </div>
           {actions ? <div className="flex items-center gap-3">{actions}</div> : null}

@@ -23,6 +23,8 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import AIProvider, Settings
+from app.modules.compliance.checker import find_terms
+from app.modules.compliance.rules import DIRECT_COMMERCE, PURCHASE_PROMPT
 from app.modules.generation.creative_direction import (
     CreativeDirection,
     archetype_uses_serif,
@@ -43,6 +45,9 @@ class RenderRequest:
     #: Only ever populated from an asset whose rights_status is `cleared`.
     product_image_url: str | None
     product_name: str
+    #: The corner badge on the poster. Despite the name this is *availability* wording, not a shelf
+    #: price — `_price_tag_text` replaces anything price-shaped with `DEFAULT_AVAILABILITY_TAG`,
+    #: because Meta treats a price on an alcohol post as an offer to sell.
     price: str | None
     theme_label: str | None
     disclaimer: str
@@ -216,25 +221,56 @@ class OpenAISocialRenderer(CreativeRenderer):
                 slide_count,
             )
             beat = _slide_beat(index, slide_count)
-            # The scene model never receives bottle pixels. It creates an empty advertising set and
-            # the exact local cutout is composited once afterwards. This prevents a model-rendered
-            # second bottle from sitting underneath or beside the real product.
-            generated = await self._client.generate_image(
-                _background_scene_prompt(request, direction, beat),
-                size=f"{size[0]}x{size[1]}",
-            )
-            generation_mode = "background_generation_exact_overlay"
 
-            image_bytes, width, height, layout_meta = await anyio.to_thread.run_sync(
-                _compose_directed_social_post,
-                generated.data,
-                exact_overlay,
-                request,
-                direction,
-                index,
-                slide_count,
-                size,
-            )
+            # Preferred path: hand the real cutout to the image model and let it build one physically
+            # integrated photograph around it — contact shadows, colour bounce, 3D typography. This
+            # is the difference between an advertisement and a collage.
+            integrated: Any | None = None
+            integration_error: str | None = None
+            try:
+                integrated = await self._client.edit_image(
+                    _integrated_scene_prompt(request, direction, beat),
+                    image_bytes=request.product_image_bytes,
+                    image_content_type=request.product_image_content_type or "image/png",
+                    size=f"{size[0]}x{size[1]}",
+                )
+            except Exception as exc:
+                # Never lose the post over art direction. The two-stage compositor below still
+                # produces a publishable, compliant frame — it just looks flatter.
+                integration_error = str(exc)[:200]
+                logger.warning(
+                    "integrated_render_fallback",
+                    extra={"reason": integration_error, "product": request.product_name},
+                )
+
+            if integrated is not None:
+                image_bytes, width, height, layout_meta = await anyio.to_thread.run_sync(
+                    _stamp_legal_line,
+                    integrated.data,
+                    request,
+                    size,
+                )
+                generation_mode = "integrated_scene_with_stamped_legal_line"
+            else:
+                # The scene model never receives bottle pixels here. It creates an empty advertising
+                # set and the exact local cutout is composited once afterwards, which prevents a
+                # model-rendered second bottle sitting beside the real product.
+                generated = await self._client.generate_image(
+                    _background_scene_prompt(request, direction, beat),
+                    size=f"{size[0]}x{size[1]}",
+                )
+                image_bytes, width, height, layout_meta = await anyio.to_thread.run_sync(
+                    _compose_directed_social_post,
+                    generated.data,
+                    exact_overlay,
+                    request,
+                    direction,
+                    index,
+                    slide_count,
+                    size,
+                )
+                generation_mode = "background_generation_exact_overlay"
+                layout_meta = {**layout_meta, "integration_error": integration_error}
             output.append(
                 RenderedCreative(
                     image_bytes=image_bytes,
@@ -424,8 +460,9 @@ def _imagen_prompt(request: RenderRequest) -> str:
         "Create a polished retail social media image for a liquor store.",
         f"Product: {request.product_name}.",
     ]
-    if request.price:
-        pieces.append(f"Price shown subtly: {request.price}.")
+    # No price is ever described to an image model: it would render one into the artwork, where no
+    # reviewer can remove it. The badge is availability wording instead.
+    pieces.append(f"Corner badge text, rendered cleanly: {_price_tag_text(request.price)}.")
     if request.theme_label:
         pieces.append(f"Theme: {request.theme_label}.")
     pieces.append(f"Include responsible alcohol context: {request.disclaimer}.")
@@ -563,6 +600,11 @@ def _ground_poster_copy(
         fallback=fallback.poster_copy.tier_5_cta,
     )
     if not 2 <= len(cta.split()) <= 5:
+        cta = fallback.poster_copy.tier_5_cta
+    if find_terms(cta, DIRECT_COMMERCE + PURCHASE_PROMPT):
+        # "BUY NOW" or "DM TO ORDER" burned into the artwork is the direct-sales framing Meta
+        # prohibits, and unlike a caption nobody can edit it out afterwards. The fallback CTA is
+        # availability wording, which is always publishable.
         cta = fallback.poster_copy.tier_5_cta
 
     grounded = direction.poster_copy.model_copy(
@@ -702,6 +744,160 @@ def _build_product_overlay(
     overlay = Image.new("RGBA", size, (0, 0, 0, 0))
     overlay.alpha_composite(cutout, (x, y))
     return _png_bytes(overlay)
+
+
+def _stamp_legal_line(
+    scene_bytes: bytes,
+    request: RenderRequest,
+    size: tuple[int, int],
+) -> tuple[bytes, int, int, dict[str, Any]]:
+    """Draw the age and responsibility line onto a finished scene, crisply and correctly.
+
+    The one piece of text that does not go through the image model. Everything else gains from being
+    rendered as a physical object in the scene; this gains nothing and risks everything, because an
+    image model that returns "21+ Plese drink responsibley" has produced a compliance failure that no
+    automated check will catch — the checker reads the caption, not the pixels.
+
+    It is drawn small, in the quiet strip the prompt reserves at the foot of the frame, which is
+    where real alcohol advertising puts it anyway.
+    """
+    from PIL import Image, ImageDraw
+
+    width, height = size
+    with Image.open(BytesIO(scene_bytes)) as opened:
+        canvas = opened.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+
+    legal = " ".join(str(request.disclaimer or "").split())
+    location = _poster_store_location(request)
+    if location:
+        legal = f"{legal}  {location}" if legal else location
+    if not legal:
+        return _encode_png(canvas), width, height, {"legal_line": None}
+
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    font_size = max(14, width // 62)
+    font = _fit_bold_font(draw, legal, int(width * 0.9), starting_size=font_size, minimum_size=11)
+    box = draw.textbbox((0, 0), legal, font=font)
+    text_width = box[2] - box[0]
+    text_height = box[3] - box[1]
+
+    pad_x = max(10, width // 90)
+    pad_y = max(6, height // 160)
+    x = (width - text_width) // 2
+    y = height - text_height - pad_y * 3
+
+    # A soft dark scrim behind the line so it stays legible whatever the scene did with that strip.
+    draw.rounded_rectangle(
+        (x - pad_x, y - pad_y, x + text_width + pad_x, y + text_height + pad_y),
+        radius=pad_y + 2,
+        fill=(10, 12, 16, 150),
+    )
+    draw.text((x, y), legal, font=font, fill=(238, 236, 232, 255))
+
+    return (
+        _encode_png(canvas),
+        width,
+        height,
+        {
+            "legal_line": legal,
+            "legal_line_bounds": [
+                x - pad_x,
+                y - pad_y,
+                x + text_width + pad_x,
+                y + text_height + pad_y,
+            ],
+            "font_sizes": {"legal": int(getattr(font, "size", font_size))},
+        },
+    )
+
+
+def _encode_png(canvas: Any) -> bytes:
+    buffer = BytesIO()
+    canvas.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _integrated_scene_prompt(
+    request: RenderRequest, direction: CreativeDirection, beat: str
+) -> str:
+    """The whole advertisement in one pass, built around the real bottle.
+
+    This replaces the previous two-stage approach — generate an empty set, then paste the cutout and
+    draw the type with PIL — which is why the old output read as a collage. Nothing in that pipeline
+    could produce a contact shadow, because the model that made the scene never knew where the bottle
+    would land, and the compositor that knew could only paste flat pixels.
+
+    Here the cutout goes to the image model as a reference through the edit endpoint, so the bottle is
+    lit by the scene it stands in and the display typography is rendered as a physical object rather
+    than stamped on afterwards. The only thing still drawn deterministically is the small legal line,
+    which must never be at the mercy of a model's spelling.
+    """
+    props = ", ".join(_safe_prompt_label(value) for value in direction.props)
+    copy = direction.poster_copy
+    # Re-sanitised here rather than trusted from the direction. The caller does ground this field,
+    # but a price rendered into the artwork is the one compliance failure nobody can edit out
+    # afterwards, so the guarantee is made locally instead of depending on a caller three frames up.
+    offer_banner = _price_tag_text(copy.tier_3_offer)
+    brand_header = _safe_prompt_label(str(request.extra.get("brand") or request.product_name))
+    secondary = _safe_prompt_label(request.product_name)
+    spec_line = _safe_prompt_label(str(request.extra.get("spec_line") or ""))
+    store_plaque = _safe_prompt_label(str(request.extra.get("store_plaque") or ""))
+
+    return (
+        "Create ONE finished, editorial-grade luxury beverage advertisement. The supplied image is "
+        "the REAL product; keep its label, shape, colour, and proportions EXACTLY as given and build "
+        "the entire photograph around it.\n\n"
+        "PHYSICAL INTEGRATION — this is the whole brief. The bottle must look like it is genuinely "
+        "standing in the scene, not pasted onto it:\n"
+        f"- It rests ON {direction.surface}. Ground it there with a tight, dark contact shadow where "
+        "the glass meets the surface, softening as it travels outward.\n"
+        "- Cast a directional shadow from the bottle across the surface and onto nearby objects, "
+        "matching the direction and hardness of the scene's light.\n"
+        "- Let the environment's colour bounce back into the glass, and add ambient occlusion where "
+        "the bottle meets the surface and where props meet each other.\n"
+        "- Reflect the surroundings faintly in the glass. No floating, no halo, no cut-out edge.\n\n"
+        f"SCENE. Concept: {direction.concept_title}. Beat: {beat}. Story: {direction.visual_story}. "
+        f"Surface: {direction.surface}. Props resting in the set, each casting its own shadow: "
+        f"{props}. Background, thrown well out of focus: {direction.environment}. "
+        f"Lighting: {direction.lighting}. Mood: {direction.mood}. Camera: {direction.camera}. "
+        f"Composition: {direction.composition}. Palette: {', '.join(direction.palette)}. "
+        f"Occasion: {direction.holiday_connection}\n\n"
+        "TYPOGRAPHY AS PHYSICAL OBJECTS. Every piece of text below is a tangible thing in the scene, "
+        f"made of {direction.typography_material}, catching the scene's light and casting its own "
+        "shadow. Never render flat 2D vector text or a graphic overlay. Spell every word EXACTLY as "
+        "written:\n"
+        f'- Brand header, elegant serif, upper area: "{brand_header}"\n'
+        + (
+            f'- Secondary line beneath it, smaller: "{secondary}"\n'
+            if secondary != brand_header
+            else ""
+        )
+        + (f'- Specification line, small caps: "{spec_line}"\n' if spec_line else "")
+        + f"- HERO HEADLINE, the largest element, 3D-extruded and standing in the upper negative "
+        f'space: "{copy.tier_2_creative_headline}"\n'
+        f'- A brass banner near the foot of the frame reading: "{offer_banner}"\n'
+        + (
+            f"- The store's branding on a PHYSICAL asset in the set — a hand-stitched leather badge "
+            f"resting on the surface, a brass plaque mounted to the pedestal, or an etched metal "
+            f'plate: "{store_plaque}"\n'
+            if store_plaque
+            else ""
+        )
+        + "\nPRODUCT DETAILING. Give the bottle fine condensation droplets appropriate to the "
+        "scene's temperature, a small paper neck tag attached with natural twine, and a little brass "
+        "plaque integrated into its base. Both the tag and the base plaque must be BLANK, or carry "
+        "only a simple embossed pattern. Do NOT write a vintage, a year, a region, a country, an "
+        "age, an award, or a tasting note on them: those are product claims, and inventing one for "
+        "a bottle whose catalogue entry does not state it is exactly what this brief forbids.\n\n"
+        "LEAVE THE BOTTOM 12 PERCENT OF THE FRAME QUIET — an uncluttered, evenly-toned strip. A "
+        "legal line is added there afterwards and must stay readable.\n\n"
+        "ABSOLUTELY NOT: no second bottle, can, or package; no drinking glass in use; no person, "
+        "hand, face, or body part; no price, currency symbol, or discount; no watermark or stock "
+        "logo; no misspelled words; no invented vintage, year, medal, award, or origin claim "
+        "anywhere in the frame; no flat 2D overlay of any kind.\n\n"
+        "Reproduce the supplied bottle's own label exactly as it appears in the reference. Do not "
+        "redraw, restyle, translate, or add wording to it."
+    )
 
 
 def _background_scene_prompt(
@@ -888,12 +1084,8 @@ def _compose_directed_social_post(
         minimum_size=26,
     )
     price_box = draw.textbbox((0, 0), price, font=price_font)
-    if price == "GUESS THE PRICE":
-        label = "COMMENT YOUR GUESS"
-    elif price == "PRICE IN STORE":
-        label = "ASK IN STORE"
-    else:
-        label = "SHOP PRICE"
+    # Never "SHOP PRICE" — the badge advertises where to find the bottle, not what it costs.
+    label = "COMMENT YOUR GUESS" if price == "GUESS THE PRICE" else "FIND IT AT"
     label_box = draw.textbbox((0, 0), label, font=small_font)
     tag_width = int(
         min(
@@ -1233,17 +1425,36 @@ def _draw_editorial_frame(
     return bounds
 
 
+#: The availability badge shown when no other wording is supplied, and when a caller passes something
+#: that turns out to be a price.
+DEFAULT_AVAILABILITY_TAG = "AVAILABLE IN STORE"
+
+
 def _price_tag_text(value: str | None) -> str:
-    """Normalize catalog prices without turning mechanic labels into malformed dollar values."""
-    normalized = " ".join(str(value or "PRICE IN STORE").split()).strip()
-    if normalized.startswith("$"):
-        return normalized
-    numeric = normalized.replace(",", "")
+    """Resolve the corner badge, refusing to render a shelf price.
+
+    The poster keeps its tag treatment — it is what makes the layout read as retail — but the tag now
+    carries availability, not a number. Meta prohibits arranging an alcohol transaction in-channel,
+    and a price burned into the image is the part of that a human reviewer cannot edit away later.
+
+    Anything price-shaped is replaced rather than rejected: the caller is a rendering path, and
+    failing the whole creative over a badge would trade a compliance problem for an outage.
+    """
+    normalized = " ".join(str(value or DEFAULT_AVAILABILITY_TAG).split()).strip()
+    if not normalized:
+        return DEFAULT_AVAILABILITY_TAG
+
+    if normalized.startswith("$") or _looks_numeric(normalized):
+        return DEFAULT_AVAILABILITY_TAG
+    return normalized.upper()
+
+
+def _looks_numeric(value: str) -> bool:
     try:
-        float(numeric)
+        float(value.replace(",", ""))
     except ValueError:
-        return normalized.upper()
-    return f"${normalized}"
+        return False
+    return True
 
 
 def _draw_price_tag(

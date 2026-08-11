@@ -25,5 +25,10 @@ github_repo = "client-org/pourcast"
 # Set true after adding the Supabase DATABASE_URL version to the output database_url_secret.
 database_url_available = "false"
 
+# Local event discovery. After the first apply, add the client-owned SerpApi key to the output
+# events_api_key_secret, then set the availability flag true and apply again.
+events_provider          = "serpapi"
+events_api_key_available = "false"
+
 # Staging sizing. Production: min_instances = 1.
 min_instances = 0

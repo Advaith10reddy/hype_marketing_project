@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.modules.calendars.models import EventSource
+from app.modules.calendars.models import EventSafetyStatus, EventSource
 from app.modules.catalog.models import ProductCategory
 from app.modules.generation.enums import EngagementType, PostType
 
@@ -72,6 +72,10 @@ class LocalEventRead(BaseModel):
     source: EventSource
     external_id: str
     url: str | None
+    marketing_eligible: bool
+    safety_status: EventSafetyStatus
+    relevance: dict[str, Any]
+    active: bool
 
 
 class EventRefreshResult(BaseModel):
@@ -79,6 +83,9 @@ class EventRefreshResult(BaseModel):
     fetched: int
     created: int
     updated: int
+    rejected: int = 0
+    deduplicated: int = 0
+    skipped: bool = False
     window_days: int
     message: str | None = None
 
