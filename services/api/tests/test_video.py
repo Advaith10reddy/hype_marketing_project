@@ -130,6 +130,8 @@ def test_video_is_off_until_a_model_is_named() -> None:
         ai_provider=AIProvider.OPENAI,
         openai_api_key="sk-test",
         openai_video_model="",
+        video_i2v_enabled=False,
+        vertex_ai_api_key=None,
     )
 
     assert isinstance(get_video_renderer(settings), NullSocialVideoRenderer)
@@ -140,6 +142,8 @@ def test_naming_a_model_turns_video_on() -> None:
         ai_provider=AIProvider.OPENAI,
         openai_api_key="sk-test",
         openai_video_model="sora-2",
+        video_i2v_enabled=False,
+        vertex_ai_api_key=None,
     )
 
     assert isinstance(get_video_renderer(settings), OpenAISocialVideoRenderer)
@@ -159,6 +163,8 @@ def test_video_without_credentials_stays_off() -> None:
         ai_provider=AIProvider.AUTO,
         openai_api_key=None,
         openai_video_model="sora-2",
+        video_i2v_enabled=False,
+        vertex_ai_api_key=None,
     )
 
     assert isinstance(get_video_renderer(settings), NullSocialVideoRenderer)

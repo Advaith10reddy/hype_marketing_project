@@ -16,6 +16,7 @@ from app.modules.generation.models import (
     DraftOrigin,
     DraftStatus,
 )
+from app.modules.generation.video_categories import VideoCategory
 
 
 class PostDraftRead(BaseModel):
@@ -62,6 +63,7 @@ class GenerateDraftRequest(BaseModel):
     target_platforms: list[str] | None = None
     focus_category: ProductCategory | None = None
     campaign_goal: CampaignGoal = CampaignGoal.AUTO
+    video_category: VideoCategory | None = None
 
 
 class CampaignRead(BaseModel):

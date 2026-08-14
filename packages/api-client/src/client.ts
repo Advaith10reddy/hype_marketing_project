@@ -52,6 +52,7 @@ import type {
   ReadyResponse,
   Theme,
   ThemeUpdate,
+  VideoCategory,
 } from "./types";
 
 export class ApiError extends Error {
@@ -288,6 +289,7 @@ export function createApiClient(options: ApiClientOptions) {
       operator_brief?: string;
       focus_category?: ProductCategory;
       campaign_goal?: CampaignGoal;
+      video_category?: VideoCategory;
     }) => request<PostDraft>("/post-drafts/generate", { method: "POST", body }),
     generateDraftArtwork: (draftId: string) =>
       request<PostDraft>(`/post-drafts/${draftId}/generate-artwork`, { method: "POST" }),

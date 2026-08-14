@@ -110,7 +110,18 @@ class OpenAISocialRenderer(CreativeRenderer):
     async def render(self, request: RenderRequest) -> RenderedCreative:
         return (await self.render_set(request))[0]
 
-    async def render_set(self, request: RenderRequest) -> list[RenderedCreative]:
+    async def _plan_direction(
+        self, request: RenderRequest
+    ) -> tuple[CreativeDirection, list[str], Any, bool, bytes]:
+        """Choose the art direction for a request.
+
+        Extracted so the still path and the video-frame path plan identically. A clip whose art
+        direction was chosen by different code than the poster it ships beside would read as a
+        different campaign, which is exactly what the concept library exists to prevent.
+
+        Returns the cutout alongside the direction. The `None` check lives here, so handing the bytes
+        back is what lets both callers use them without re-proving they exist.
+        """
         if request.product_image_bytes is None:
             raise ValueError("A bottle cutout is required for directed social rendering")
 
@@ -208,13 +219,135 @@ class OpenAISocialRenderer(CreativeRenderer):
             used_fallback = True
             logger.warning("creative_direction_fallback", extra={"reason": str(exc)[:200]})
 
+        return direction, palette, signals, used_fallback, request.product_image_bytes
+
+    async def plan_video_treatment(
+        self,
+        *,
+        concept: Any,
+        request_data: dict[str, Any],
+        fallback: Any,
+        allow_characters: bool = False,
+        image_bytes: bytes,
+        image_content_type: str = "image/png",
+    ) -> Any:
+        """Ask the director for a beat-by-beat treatment, falling back to the supplied one.
+
+        Lives on the renderer for the same reason `_plan_direction` does: the media client is behind
+        this boundary, and putting the call here keeps the generation service free of provider
+        details. A director failure is never fatal — the deterministic fallback is a weaker video,
+        not a broken one.
+        """
+        from app.modules.generation.prompts import (
+            ANTI_GENERIC_RULES,
+            COMPLIANCE_RULES,
+            INJECTION_GUARD,
+        )
+        from app.modules.generation.video_treatment import VideoTreatment, video_director_prompt
+
+        prompt = video_director_prompt(
+            request_data=request_data,
+            concept=concept,
+            fallback=fallback,
+            allow_characters=allow_characters,
+            compliance_rules=COMPLIANCE_RULES,
+            anti_generic_rules=ANTI_GENERIC_RULES,
+            injection_guard=INJECTION_GUARD,
+        )
+        try:
+            planned = await self._client.plan_creative(
+                prompt, image_bytes=image_bytes, image_content_type=image_content_type
+            )
+            return VideoTreatment.model_validate(planned)
+        except Exception as exc:
+            logger.warning("video_treatment_fallback", extra={"reason": str(exc)[:200]})
+            return fallback
+
+    async def render_frames(self, request: RenderRequest, *, count: int) -> list[RenderedCreative]:
+        """Clean scene frames for video assembly — no poster copy composited.
+
+        The still path stamps the five copy tiers onto every frame it returns. A video beat carries
+        its own on-screen line from the treatment, so handing the assembler a finished poster would
+        put two competing blocks of type on the same frame. These are the same art-directed scenes,
+        returned before any copy is drawn on them.
+
+        Falls back to the fully composed poster when the integrated path is unavailable: a frame with
+        doubled type is a worse video, but a draft with no media at all is a blocked one.
+        """
+        import anyio
+
+        direction, palette, signals, used_fallback, cutout = await self._plan_direction(request)
+        post_type = str(request.extra.get("post_type") or "reel")
+        size = _format_size(post_type)
+        frames: list[RenderedCreative] = []
+
+        raw_video_beats = request.extra.get("video_beats")
+        video_beats = raw_video_beats if isinstance(raw_video_beats, list) else []
+
+        for index in range(max(1, count)):
+            beat = _video_beat_brief(video_beats, index, count)
+            try:
+                scene = await self._client.edit_image(
+                    _integrated_video_frame_prompt(request, direction, beat),
+                    image_bytes=cutout,
+                    image_content_type=request.product_image_content_type or "image/png",
+                    size=f"{size[0]}x{size[1]}",
+                )
+                image_bytes = scene.data
+                mode = "integrated_scene_clean"
+            except Exception as exc:
+                # Any provider failure falls back the same way — see the docstring.
+                logger.warning(
+                    "video_frame_fallback",
+                    extra={"reason": str(exc)[:200], "product": request.product_name},
+                )
+                exact_overlay = await anyio.to_thread.run_sync(
+                    _build_product_overlay, cutout, direction, size, index, 1
+                )
+                generated = await self._client.generate_image(
+                    _background_scene_prompt(request, direction, beat),
+                    size=f"{size[0]}x{size[1]}",
+                )
+                image_bytes = await anyio.to_thread.run_sync(
+                    _compose_clean_video_frame,
+                    generated.data,
+                    exact_overlay,
+                    size,
+                )
+                mode = "clean_scene_exact_overlay_fallback"
+
+            frames.append(
+                RenderedCreative(
+                    image_bytes=image_bytes,
+                    content_type="image/png",
+                    width=size[0],
+                    height=size[1],
+                    metadata={
+                        "direction": direction.model_dump(mode="json"),
+                        "beat": beat,
+                        "beat_index": index,
+                        "generation_mode": mode,
+                        "director_fallback": used_fallback,
+                        "product_palette": palette,
+                        "theme_signals": signals.as_dict(),
+                    },
+                )
+            )
+        return frames
+
+    async def render_set(self, request: RenderRequest) -> list[RenderedCreative]:
+        import anyio
+
+        direction, palette, signals, used_fallback, cutout = await self._plan_direction(request)
+        post_type = str(request.extra.get("post_type") or "single_image")
+
         slide_count = 3 if post_type == "carousel" else 1
         output: list[RenderedCreative] = []
         for index in range(slide_count):
             size = _format_size(post_type)
             exact_overlay = await anyio.to_thread.run_sync(
                 _build_product_overlay,
-                request.product_image_bytes,
+                cutout,
                 direction,
                 size,
                 index,
@@ -230,7 +363,7 @@ class OpenAISocialRenderer(CreativeRenderer):
             try:
                 integrated = await self._client.edit_image(
                     _integrated_scene_prompt(request, direction, beat),
-                    image_bytes=request.product_image_bytes,
+                    image_bytes=cutout,
                     image_content_type=request.product_image_content_type or "image/png",
                     size=f"{size[0]}x{size[1]}",
                 )
@@ -622,7 +755,9 @@ def _ground_poster_copy(
 
 
 def _format_size(post_type: str) -> tuple[int, int]:
-    if post_type == "story":
+    # Reels and video are 9:16 like stories. Rendering them at 4:5 and letterboxing into a vertical
+    # frame throws away a third of the only format where vertical space is the whole advantage.
+    if post_type in {"story", "reel", "video"}:
         return 1088, 1920
     return 1088, 1360
 
@@ -630,7 +765,26 @@ def _format_size(post_type: str) -> tuple[int, int]:
 def _slide_beat(index: int, count: int) -> str:
     if count == 1:
         return "hero reveal"
-    return ("hero reveal", "occasion and atmosphere", "product close and call to action")[index]
+    beats = (
+        "hero reveal",
+        "occasion and atmosphere",
+        "product close and call to action",
+        "resolution and transition to the store end card",
+    )
+    if index < len(beats):
+        return beats[index]
+    return f"story beat {index + 1} of {count}"
+
+
+def _video_beat_brief(video_beats: list[Any], index: int, count: int) -> str:
+    """Translate one validated treatment beat into the image model's keyframe brief."""
+    if index < len(video_beats) and isinstance(video_beats[index], dict):
+        raw = video_beats[index]
+        shot = _safe_prompt_label(str(raw.get("shot") or ""))
+        event = _safe_prompt_label(str(raw.get("event") or ""))
+        if shot or event:
+            return f"Shot: {shot}. Event culmination: {event}.".strip()
+    return _slide_beat(index, count)
 
 
 def _extract_product_palette(cutout_bytes: bytes) -> list[str]:
@@ -900,6 +1054,38 @@ def _integrated_scene_prompt(
     )
 
 
+def _integrated_video_frame_prompt(
+    request: RenderRequest, direction: CreativeDirection, beat: str
+) -> str:
+    """A clean cinematic keyframe built around the exact supplied product.
+
+    Video typography is composited deterministically from the treatment. Asking the image model for
+    the poster's headline here produced two competing text systems after assembly, so this prompt
+    deliberately requests picture only.
+    """
+    props = ", ".join(_safe_prompt_label(value) for value in direction.props)
+    return (
+        "Create ONE clean, editorial-grade vertical cinematic keyframe for a premium beverage film. "
+        "The supplied image is the REAL product: preserve its label, bottle shape, colour, and "
+        "proportions exactly, and build the photograph around that exact product.\n\n"
+        "PHYSICAL INTEGRATION. Rest the bottle on the stated surface with a tight contact shadow, a "
+        "directional cast shadow matching the scene light, ambient occlusion at the base, restrained "
+        "colour bounce in the glass, and believable reflections. No floating edge, halo, pasted-on "
+        "look, duplicate bottle, or redrawn label.\n\n"
+        f"STORY KEYFRAME. {beat} Concept: {direction.concept_title}. Story: "
+        f"{direction.visual_story}. Surface: {direction.surface}. Props: {props}. Background: "
+        f"{direction.environment}. Lighting: {direction.lighting}. Mood: {direction.mood}. Camera: "
+        f"{direction.camera}. Composition: {direction.composition}. Palette: "
+        f"{', '.join(direction.palette)}. Occasion: {direction.holiday_connection}. Render the "
+        "decisive visual state at the culmination of the described event so adjacent beats read as "
+        "different shots.\n\n"
+        "PICTURE ONLY. Add no headline, caption, subtitle, call to action, store name, badge, plaque, "
+        "price, number, graphic, logo, or watermark. The product's existing label is the only readable "
+        "text permitted; do not alter or add to it. No person, hand, face, body part, drinking glass in "
+        "use, drinking action, bar, party, crowd, vehicle, sport, medical imagery, or second package."
+    )
+
+
 def _background_scene_prompt(
     request: RenderRequest, direction: CreativeDirection, beat: str
 ) -> str:
@@ -920,6 +1106,38 @@ def _background_scene_prompt(
         "texture like a sophisticated social poster. Absolutely no bottle, package, can, product, "
         "drinking glass, person, hand, face, readable text, logo, label, price tag, or watermark."
     )
+
+
+def _compose_clean_video_frame(
+    scene_bytes: bytes,
+    exact_overlay_bytes: bytes,
+    size: tuple[int, int],
+) -> bytes:
+    """Composite the exact cutout without the still poster's frame or copy hierarchy."""
+    from PIL import Image, ImageFilter
+
+    with Image.open(BytesIO(scene_bytes)) as opened:
+        canvas = opened.convert("RGBA").resize(size, Image.Resampling.LANCZOS)
+    with Image.open(BytesIO(exact_overlay_bytes)) as opened:
+        overlay = opened.convert("RGBA")
+    if overlay.size != size:
+        overlay = overlay.resize(size, Image.Resampling.LANCZOS)
+
+    alpha = overlay.getchannel("A")
+    if alpha.getbbox() is None:
+        raise ValueError("The positioned bottle overlay contains no visible pixels")
+
+    # The fallback background model never saw the bottle, so add a restrained grounding shadow before
+    # the exact pixels. This is still flatter than reference editing, but it remains a clean frame and
+    # avoids the doubled poster typography the old fallback introduced.
+    shadow_alpha = alpha.filter(ImageFilter.GaussianBlur(radius=max(8, size[0] // 70)))
+    shadow = Image.new("RGBA", size, (0, 0, 0, 0))
+    shadow.putalpha(shadow_alpha.point(lambda value: int(value * 0.42)))
+    grounded = Image.new("RGBA", size, (0, 0, 0, 0))
+    grounded.alpha_composite(shadow, (max(2, size[0] // 140), max(4, size[1] // 180)))
+    grounded.alpha_composite(overlay)
+    canvas.alpha_composite(grounded)
+    return _png_bytes(canvas)
 
 
 def _compose_directed_social_post(
@@ -1689,15 +1907,44 @@ def _first_string(value: Any) -> str | None:
     return None
 
 
-def _load_font(size: int, *, bold: bool) -> Any:
+#: Where installed fonts live on the platforms this runs on. The container installs
+#: `fonts-liberation2` and `fonts-dejavu-core`; a developer machine supplies the Windows faces the
+#: poster design was drawn against.
+_FONT_ROOTS = (
+    Path("C:/Windows/Fonts"),
+    Path("/usr/share/fonts/truetype/liberation2"),
+    Path("/usr/share/fonts/truetype/dejavu"),
+)
+
+
+def _first_font(filenames: tuple[str, ...], size: int) -> Any:
+    """Resolve the first available face, preferring by *typeface* rather than by directory.
+
+    Iterating filenames on the outside is what makes the preference order mean anything: a design
+    tuned for Arial metrics should reach for Liberation (metric-compatible) before DejaVu (wider,
+    which forces `_fit_*_font` to shrink type that fit fine on Windows), regardless of which root
+    happens to be listed first.
+    """
     from PIL import ImageFont
 
+    for filename in filenames:
+        for root in _FONT_ROOTS:
+            candidate = root / filename
+            if candidate.is_file():
+                return ImageFont.truetype(str(candidate), size=size)
+    # Only reachable on an image with no fonts installed at all. Every archetype collapses to one
+    # face here, so the Dockerfile installing fonts is load-bearing, not cosmetic.
+    return ImageFont.load_default(size=size)
+
+
+def _load_font(size: int, *, bold: bool) -> Any:
     filenames = (
         (
             "seguisb.ttf",
             "Segoe UI Semibold.ttf",
             "arialbd.ttf",
             "Arial Bold.ttf",
+            "LiberationSans-Bold.ttf",
             "DejaVuSans-Bold.ttf",
         )
         if bold
@@ -1707,28 +1954,24 @@ def _load_font(size: int, *, bold: bool) -> Any:
             "Segoe UI.ttf",
             "arial.ttf",
             "Arial.ttf",
+            "LiberationSans-Regular.ttf",
             "DejaVuSans.ttf",
         )
     )
-    roots = (
-        Path("C:/Windows/Fonts"),
-        Path("/usr/share/fonts/truetype/dejavu"),
-        Path("/usr/share/fonts/truetype/liberation2"),
-    )
-    for root in roots:
-        for filename in filenames:
-            candidate = root / filename
-            if candidate.is_file():
-                return ImageFont.truetype(str(candidate), size=size)
-    return ImageFont.load_default(size=size)
+    return _first_font(filenames, size)
 
 
 def _load_display_font(size: int, archetype: str) -> Any:
-    from PIL import ImageFont
-
     serif = archetype_uses_serif(archetype)
     filenames = (
-        ("georgiab.ttf", "Georgia Bold.ttf", "DejaVuSerif-Bold.ttf")
+        (
+            "georgiab.ttf",
+            "Georgia Bold.ttf",
+            # DejaVu Serif before Liberation Serif here: Liberation Serif is Times-metric and reads
+            # too narrow where the design expects Georgia.
+            "DejaVuSerif-Bold.ttf",
+            "LiberationSerif-Bold.ttf",
+        )
         if serif
         else (
             "bahnschrift.ttf",
@@ -1736,20 +1979,11 @@ def _load_display_font(size: int, archetype: str) -> Any:
             "seguisb.ttf",
             "arialbd.ttf",
             "Arial Bold.ttf",
+            "LiberationSans-Bold.ttf",
             "DejaVuSans-Bold.ttf",
         )
     )
-    roots = (
-        Path("C:/Windows/Fonts"),
-        Path("/usr/share/fonts/truetype/dejavu"),
-        Path("/usr/share/fonts/truetype/liberation2"),
-    )
-    for root in roots:
-        for filename in filenames:
-            candidate = root / filename
-            if candidate.is_file():
-                return ImageFont.truetype(str(candidate), size=size)
-    return ImageFont.load_default(size=size)
+    return _first_font(filenames, size)
 
 
 def _font_line_height(draw: Any, font: Any, *, spacing: float = 1.2) -> int:

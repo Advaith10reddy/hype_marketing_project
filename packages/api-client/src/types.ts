@@ -73,6 +73,7 @@ export type DraftOrigin = components["schemas"]["DraftOrigin"];
 export type ComplianceStatus = components["schemas"]["ComplianceStatus"];
 export type DecisionRun = components["schemas"]["DecisionRunRead"];
 export type CampaignGoal = components["schemas"]["CampaignGoal"];
+export type VideoCategory = components["schemas"]["VideoCategory"];
 export type Campaign = components["schemas"]["CampaignRead"];
 export type CampaignPromptResponse = components["schemas"]["CampaignPromptResponse"];
 export type Approval = components["schemas"]["ApprovalRead"];
@@ -111,6 +112,8 @@ export const COMPLIANCE_RULE_LABELS: Record<string, string> = {
   purchase_prompt_needs_age_gate: "Purchase prompt needs a 21+ age gate",
   copy_reads_as_ai: "Copy reads as AI-written",
   asset_rights_cleared: "Media rights cleared",
+  video_has_motion: "Video has real motion",
+  video_audio_is_market_ready: "Video audio is market-ready",
   platform_limits: "Platform limits",
   platform_specific_tiktok: "TikTok risk",
   guess_price_hides_price: "Price hidden for guess-the-price",

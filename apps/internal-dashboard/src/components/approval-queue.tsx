@@ -6,6 +6,7 @@ import type {
   PostDraft,
   PostType,
   ProductCategory,
+  VideoCategory,
 } from "@pourcast/api-client";
 import { queryKeys } from "@pourcast/api-client";
 import {
@@ -77,6 +78,15 @@ const GOAL_OPTIONS: Array<{ value: CampaignGoal; label: string }> = [
   { value: "new_arrival", label: "New arrival" },
 ];
 
+const VIDEO_CATEGORY_OPTIONS: Array<{ value: VideoCategory; label: string }> = [
+  { value: "generic_product", label: "Generic product" },
+  { value: "mixology_tutorial", label: "Mixology / tutorial" },
+  { value: "asmr_sensory", label: "ASMR / sensory" },
+  { value: "food_occasion_pairing", label: "Food & occasion pairing" },
+  { value: "tasting_educational", label: "Tasting / educational" },
+  { value: "bartender_spotlight", label: "Bartender spotlight" },
+];
+
 interface RankedProduct {
   product_id?: string;
   sku?: string;
@@ -125,6 +135,7 @@ export function ApprovalQueue() {
   const [postType, setPostType] = useState<PostType | "auto">("auto");
   const [category, setCategory] = useState<ProductCategory | "auto">("auto");
   const [campaignGoal, setCampaignGoal] = useState<CampaignGoal>("auto");
+  const [videoCategory, setVideoCategory] = useState<VideoCategory | "auto">("auto");
   // Blocked is the default view. An operator opening the queue is here to unblock things; the ones
   // that already pass need no attention until someone chooses to approve them.
   const [filter, setFilter] = useState<QueueFilter>("blocked");
@@ -152,6 +163,9 @@ export function ApprovalQueue() {
         campaign_goal: campaignGoal,
         ...(postType === "auto" ? {} : { post_type: postType }),
         ...(category === "auto" ? {} : { focus_category: category }),
+        ...(videoCategory === "auto" || (postType !== "video" && postType !== "reel")
+          ? {}
+          : { video_category: videoCategory }),
       }),
     onSuccess: (draft) => {
       setNotice(`Generated a draft for ${draft.target_date}.`);
@@ -232,6 +246,23 @@ export function ApprovalQueue() {
               ))}
             </Select>
           </Field>
+          {postType === "video" || postType === "reel" ? (
+            <Field label="Video category" className="w-60">
+              <Select
+                value={videoCategory}
+                onChange={(event) =>
+                  setVideoCategory(event.target.value as VideoCategory | "auto")
+                }
+              >
+                <option value="auto">Auto</option>
+                {VIDEO_CATEGORY_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          ) : null}
           <Button onClick={() => generate.mutate()} disabled={generate.isPending}>
             {generate.isPending ? "Generating…" : "Run the engine"}
           </Button>
@@ -461,7 +492,7 @@ function DraftCard({
               <p className="text-xs text-ink-muted">
                 {generateVideo.isPending
                   ? "Filming — this takes around two minutes. Leave this page open."
-                  : "Generates an 8-second vertical clip from this draft's art direction."}
+                  : "Cuts a multi-shot vertical video: a hook, two to four beats, and a store end card."}
               </p>
             </div>
           ) : null}
@@ -487,26 +518,48 @@ function DraftCard({
           ) : null}
 
           {generatedArtworkAwaitingReview ? (
-            <Alert tone="warning" title="Review the generated artwork">
+            <Alert
+              tone="warning"
+              title={isVideoPost ? "Review the generated video" : "Review the generated artwork"}
+            >
               <p className="mb-3">
-                Check the bottle, headline, price, seasonal styling, and disclaimer. Clearing it
-                makes this exact image eligible for the normal compliance and approval flow.
+                {isVideoPost
+                  ? "Watch every beat for bottle and label drift, then check the captions and disclaimer. Clearing it makes this exact video eligible for the normal compliance and approval flow."
+                  : "Check the bottle, headline, price, seasonal styling, and disclaimer. Clearing it makes this exact image eligible for the normal compliance and approval flow."}
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button
                   size="sm"
-                  disabled={clearGeneratedArtwork.isPending || retryArtwork.isPending}
+                  disabled={
+                    clearGeneratedArtwork.isPending ||
+                    retryArtwork.isPending ||
+                    generateVideo.isPending
+                  }
                   onClick={() => clearGeneratedArtwork.mutate()}
                 >
-                  {clearGeneratedArtwork.isPending ? "Clearing..." : "Clear artwork for use"}
+                  {clearGeneratedArtwork.isPending
+                    ? "Clearing..."
+                    : isVideoPost
+                      ? "Clear video for use"
+                      : "Clear artwork for use"}
                 </Button>
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={clearGeneratedArtwork.isPending || retryArtwork.isPending}
-                  onClick={() => retryArtwork.mutate()}
+                  disabled={
+                    clearGeneratedArtwork.isPending ||
+                    retryArtwork.isPending ||
+                    generateVideo.isPending
+                  }
+                  onClick={() =>
+                    isVideoPost ? generateVideo.mutate() : retryArtwork.mutate()
+                  }
                 >
-                  {retryArtwork.isPending ? "Generating..." : "Regenerate creative"}
+                  {retryArtwork.isPending || generateVideo.isPending
+                    ? "Generating..."
+                    : isVideoPost
+                      ? "Regenerate video"
+                      : "Regenerate creative"}
                 </Button>
               </div>
             </Alert>

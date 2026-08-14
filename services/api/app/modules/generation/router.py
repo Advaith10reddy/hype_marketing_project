@@ -23,6 +23,7 @@ from app.modules.generation.schemas import (
 from app.modules.generation.service import DraftRequest
 from app.modules.integrations.configuration import effective_ai_settings
 from app.modules.integrations.llm import get_llm_client
+from app.modules.integrations.recipes import get_recipe_resolver
 from app.modules.integrations.renderer import NullCreativeRenderer, get_creative_renderer
 from app.modules.integrations.video import NullSocialVideoRenderer, get_video_renderer
 from app.modules.organizations.models import Organization
@@ -103,6 +104,7 @@ async def generate_draft(
     video_renderer = (
         None if isinstance(candidate_video, NullSocialVideoRenderer) else candidate_video
     )
+    recipe_resolver = get_recipe_resolver(runtime_settings)
 
     draft = await service.create_draft(
         session,
@@ -121,12 +123,15 @@ async def generate_draft(
             target_platforms=payload.target_platforms,
             focus_category=payload.focus_category,
             campaign_goal=payload.campaign_goal,
+            video_category=payload.video_category,
         ),
         renderer=renderer,
         storage=storage if renderer is not None or video_renderer is not None else None,
         bottle_cutout_dir=runtime_settings.local_bottle_cutout_dir,
         video_renderer=video_renderer,
         established_year=runtime_settings.store_established_year,
+        recipe_resolver=recipe_resolver,
+        settings=runtime_settings,
     )
     return PostDraftRead.model_validate(draft)
 
@@ -193,15 +198,33 @@ async def generate_video(
     video_renderer = get_video_renderer(
         runtime_settings, session=session, organization_id=organization.id
     )
-    if isinstance(video_renderer, NullSocialVideoRenderer):
+    # The image renderer, not the video one, is what produces a multi-shot clip: the keyframes are
+    # art-directed stills and the cuts are assembled from them.
+    renderer = get_creative_renderer(
+        runtime_settings, session=session, organization_id=organization.id
+    )
+    # A missing video model is no longer fatal. Assembly needs no video model at all, so blocking
+    # here would refuse the better of the two paths because the worse one is unconfigured.
+    if isinstance(video_renderer, NullSocialVideoRenderer) and isinstance(
+        renderer, NullCreativeRenderer
+    ):
         raise ValidationFailedError(
-            "No video model is configured. Set OPENAI_VIDEO_MODEL (for example `sora-2`) and "
-            "restart the API.",
+            "No video model and no image renderer are configured. Set one of OPENAI_VIDEO_MODEL "
+            "(for example `sora-2`) or an image provider, and restart the API.",
             code="video_provider_not_available",
         )
     draft = await service.get_draft(session, organization_id, draft_id)
     updated = await service.generate_video_for_draft(
-        session, organization, draft, video_renderer, storage
+        session,
+        organization,
+        draft,
+        video_renderer,
+        storage,
+        renderer=renderer,
+        bottle_cutout_dir=runtime_settings.local_bottle_cutout_dir,
+        established_year=runtime_settings.store_established_year,
+        recipe_resolver=get_recipe_resolver(runtime_settings),
+        settings=runtime_settings,
     )
     return PostDraftRead.model_validate(updated)
 

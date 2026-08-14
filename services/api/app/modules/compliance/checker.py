@@ -22,6 +22,8 @@ from typing import Any
 
 from app.modules.compliance import rules as rule_lists
 from app.modules.generation.enums import EngagementType
+from app.modules.integrations.audio_qa import AudioQAReport
+from app.modules.integrations.motion_qa import MotionReport, describe_failure
 
 #: Instagram's published limits. Exceeding them means the platform rejects the post at publish time,
 #: so this is a correctness check as much as a compliance one.
@@ -177,6 +179,15 @@ class DraftContent:
     attached_asset_count: int = 0
     cleared_asset_count: int = 0
     needs_manual_asset: bool = False
+    #: Motion measurement for a video draft, from `integrations.motion_qa.measure`. `None` for stills
+    #: and for drafts whose media could not be measured — the check is skipped rather than failed, so
+    #: a missing ffmpeg never becomes a content verdict.
+    motion: MotionReport | None = None
+    #: Final mux QA. `None` for stills; generated video always persists a report, including a
+    #: fail-closed missing-audio report when no licensed bed was available.
+    audio: AudioQAReport | None = None
+    #: Shots the treatment planned, used to notice assembly collapsing to a single take.
+    expected_shots: int | None = None
 
     @property
     def all_text(self) -> str:
@@ -328,6 +339,12 @@ def check_draft(content: DraftContent, config: ComplianceConfig) -> ComplianceRe
 
     # --- Assets -------------------------------------------------------------
     checks.append(_asset_check(content))
+    motion_check = _motion_check(content)
+    if motion_check is not None:
+        checks.append(motion_check)
+    audio_check = _audio_check(content)
+    if audio_check is not None:
+        checks.append(audio_check)
 
     # --- Platform mechanics -------------------------------------------------
     checks.append(_platform_limits_check(content))
@@ -541,6 +558,43 @@ def _asset_check(content: DraftContent) -> CheckResult:
             ),
         )
     return CheckResult(rule=rule_lists.RULE_ASSET_RIGHTS, passed=True)
+
+
+def _motion_check(content: DraftContent) -> CheckResult | None:
+    """Reject a video that is a still image with grain.
+
+    Text rules and the asset check both passed on a clip that ran eight seconds with nothing at all
+    happening in it, which is how it reached a reviewer in the first place. This is the arithmetic
+    that catches that case.
+
+    Returns `None` — no check at all — for stills and for media that could not be measured. An
+    unmeasurable video is an infrastructure problem, and failing the draft for it would put a
+    content verdict on a missing binary.
+    """
+    if content.motion is None or not content.motion.measured:
+        return None
+
+    failure = describe_failure(content.motion, expected_cuts=content.expected_shots)
+    if failure is not None:
+        return CheckResult(rule=rule_lists.RULE_VIDEO_MOTION, passed=False, detail=failure)
+    return CheckResult(rule=rule_lists.RULE_VIDEO_MOTION, passed=True)
+
+
+def _audio_check(content: DraftContent) -> CheckResult | None:
+    if content.audio is None:
+        return None
+    report = content.audio
+    if report.passed:
+        return CheckResult(rule=rule_lists.RULE_VIDEO_AUDIO, passed=True)
+    if not report.present or not report.intentional:
+        detail = "The video has no intentional audio; a silent AAC stream does not count."
+    elif report.clipped:
+        detail = "The video audio clips at or above digital full scale."
+    elif not report.measured:
+        detail = "The video audio could not be decoded and measured."
+    else:
+        detail = "The video audio is outside the configured loudness or true-peak target."
+    return CheckResult(rule=rule_lists.RULE_VIDEO_AUDIO, passed=False, detail=detail)
 
 
 def _platform_limits_check(content: DraftContent) -> CheckResult:

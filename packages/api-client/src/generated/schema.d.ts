@@ -935,6 +935,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/post-drafts/{draft_id}/generate-video": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate or retry the clip for a reel or video draft
+         * @description Runs only the video step. Reels are written without a clip because a video call takes the better part of a minute, and because an organization may not have had a video model configured when the draft was created. This fills that gap without spending another text-model request or reselecting the product.
+         */
+        post: operations["generate_video_post_drafts__draft_id__generate_video_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/post-drafts/{draft_id}/publish-now": {
         parameters: {
             query?: never;
@@ -2376,6 +2396,7 @@ export interface components {
             target_platforms?: string[] | null;
             /** Theme Id */
             theme_id?: string | null;
+            video_category?: components["schemas"]["VideoCategory"] | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -3755,6 +3776,11 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /**
+         * VideoCategory
+         * @enum {string}
+         */
+        VideoCategory: "generic_product" | "mixology_tutorial" | "asmr_sensory" | "food_occasion_pairing" | "tasting_educational" | "bartender_spotlight";
         /** WhatsWorkingResponse */
         WhatsWorkingResponse: {
             /** Best Posting Hour */
@@ -5434,6 +5460,37 @@ export interface operations {
         };
     };
     generate_artwork_post_drafts__draft_id__generate_artwork_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostDraftRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_video_post_drafts__draft_id__generate_video_post: {
         parameters: {
             query?: never;
             header?: never;

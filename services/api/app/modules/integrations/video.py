@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,6 +66,17 @@ class VideoRequest:
     store_name: str | None = None
     seconds: int = 8
     size: str = PORTRAIT_SIZE
+    #: Present only for one treatment beat. The directed keyframe becomes frame zero of I2V.
+    first_frame_data: bytes | None = None
+    first_frame_content_type: str | None = None
+    motion_event: str | None = None
+    camera: str | None = None
+    prompt_override: str | None = None
+    negative_prompt: str = (
+        "warped bottle, changed label, changed logo, changed packaging text, duplicate product, "
+        "morphing, scene cut, generated text, caption, watermark, price, person, face, hand"
+    )
+    person_generation: str = "dont_allow"
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -84,6 +95,13 @@ class SocialVideoRenderer(Protocol):
     name: str
 
     async def render(self, request: VideoRequest) -> RenderedVideo: ...
+
+
+@runtime_checkable
+class ImageToVideoRenderer(SocialVideoRenderer, Protocol):
+    """A renderer that can animate a directed keyframe instead of replacing it."""
+
+    async def render_from_image(self, request: VideoRequest) -> RenderedVideo: ...
 
 
 def build_video_prompt(request: VideoRequest) -> str:
@@ -174,6 +192,50 @@ def get_video_renderer(
     Video is opt-in on purpose. It is the most expensive and slowest call the product makes, so an
     org that has not named a model gets no video rather than a surprise bill.
     """
+    if settings.video_i2v_enabled:
+        if settings.vertex_ai_api_key and settings.vertex_ai_video_model:
+            from app.modules.integrations.google_video import GoogleVeoApiKeyRenderer
+
+            return GoogleVeoApiKeyRenderer(
+                api_key=settings.vertex_ai_api_key.get_secret_value(),
+                api_base=settings.vertex_ai_video_api_base,
+                model=settings.vertex_ai_video_model,
+                resolution=settings.vertex_ai_video_resolution,
+                poll_interval_seconds=settings.vertex_ai_video_poll_interval_seconds,
+                poll_timeout_seconds=settings.vertex_ai_video_poll_timeout_seconds,
+                fidelity_threshold=settings.video_label_fidelity_threshold,
+                max_attempts=settings.video_i2v_max_attempts,
+            )
+        output_bucket = settings.vertex_output_bucket or settings.media_bucket
+        if settings.gcp_project and settings.vertex_ai_video_model and output_bucket:
+            from app.modules.integrations.vertex_video import VertexVeoVideoRenderer
+
+            return VertexVeoVideoRenderer(
+                project=settings.gcp_project,
+                location=settings.vertex_ai_location,
+                model=settings.vertex_ai_video_model,
+                output_bucket=output_bucket,
+                resolution=settings.vertex_ai_video_resolution,
+                poll_interval_seconds=settings.vertex_ai_video_poll_interval_seconds,
+                poll_timeout_seconds=settings.vertex_ai_video_poll_timeout_seconds,
+                fidelity_threshold=settings.video_label_fidelity_threshold,
+                max_attempts=settings.video_i2v_max_attempts,
+                service_account_json=(
+                    settings.vertex_service_account_json.get_secret_value()
+                    if settings.vertex_service_account_json
+                    else None
+                ),
+            )
+        logger.warning(
+            "vertex_video_enabled_but_incomplete",
+            extra={
+                "has_project": bool(settings.gcp_project),
+                "has_api_key": bool(settings.vertex_ai_api_key),
+                "has_model": bool(settings.vertex_ai_video_model),
+                "has_output_bucket": bool(output_bucket),
+            },
+        )
+
     if settings.ai_provider not in {AIProvider.OPENAI, AIProvider.CUSTOM, AIProvider.AUTO}:
         return NullSocialVideoRenderer()
     if not settings.openai_video_model:

@@ -106,14 +106,39 @@ class Settings(BaseSettings):
     events_refresh_hours: int = Field(default=48, ge=1, le=168)
     events_search_location: str = "Westford, Massachusetts, United States"
     events_timezone: str = "America/New_York"
+    # Recipe search uses the same SerpApi credential as events, but is independently enabled and
+    # never trusts a search snippet. An empty allowlist makes recipe content ineligible.
+    recipe_discovery_enabled: bool = False
+    recipe_trusted_domains: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    recipe_fetch_timeout_seconds: float = Field(default=12.0, ge=1.0, le=30.0)
+    recipe_search_max_results: int = Field(default=5, ge=1, le=10)
 
     # --- Vertex AI --------------------------------------------------------
     vertex_ai_location: str = "us-central1"
     vertex_ai_gemini_model: str = "gemini-2.5-flash"
     vertex_ai_image_location: str | None = None
     vertex_ai_image_model: str = "gemini-2.5-flash-image"
+    # An API/authorization key is the no-ADC path used by Vertex Express Mode and the Gemini API.
+    # Keep it separate from GEMINI_API_KEY: copy/stills may stay on OpenAI while motion uses Veo.
+    vertex_ai_api_key: SecretStr | None = None
+    vertex_ai_video_api_base: str = "https://generativelanguage.googleapis.com/v1beta"
+    # Veo is intentionally a separate switch from the text/image provider. A shop may keep OpenAI
+    # for copy and stills while routing motion through its own Vertex project.
     vertex_ai_video_model: str = ""
     vertex_output_bucket: str | None = None
+    video_i2v_enabled: bool = False
+    vertex_ai_video_resolution: str = "720p"
+    vertex_ai_video_poll_interval_seconds: float = Field(default=15.0, ge=0.1, le=60.0)
+    vertex_ai_video_poll_timeout_seconds: float = Field(default=900.0, gt=0, le=3600.0)
+    video_i2v_max_attempts: int = Field(default=2, ge=1, le=3)
+    video_label_fidelity_threshold: float = Field(default=0.78, ge=0.0, le=1.0)
+    # Licensed audio is opt-in until a rights-reviewed manifest and files are mounted.
+    video_audio_enabled: bool = False
+    video_audio_library_dir: str | None = None
+    video_audio_manifest: str = "manifest.json"
+    video_audio_target_lufs: float = Field(default=-14.0, ge=-24.0, le=-8.0)
+    video_audio_true_peak_db: float = Field(default=-1.0, ge=-6.0, le=0.0)
+    video_audio_grid_tolerance_ms: int = Field(default=80, ge=20, le=250)
     llm_temperature: float = 0.7
     creative_renderer_api_key: str | None = None
     creative_renderer_url: str | None = None
@@ -152,6 +177,30 @@ class Settings(BaseSettings):
     openai_video_seconds: int = Field(default=8, ge=4, le=12)
     openai_video_poll_interval_seconds: float = Field(default=5.0, ge=0)
     openai_video_poll_timeout_seconds: float = Field(default=600.0, gt=0)
+    # --- Character-led creative -------------------------------------------------------------
+    #
+    # Both of these put a *character* on screen, which is the highest-reach and highest-scrutiny
+    # register available to an alcohol account. They are flags rather than hard-coded behaviour for
+    # one reason: if a platform or a distributor objects, the fix has to be one environment variable
+    # and a redeploy, not a code change.
+    #
+    # `video_character_motif` allows an anthropomorphised bottle. The advertising codes do not ban
+    # characters outright — the ASA has cleared sardonic, adult-styled ones (Cobra Beer) while
+    # banning cute and slapstick ones (Camden Town Brewery's "soft facial features and rounded
+    # cheeks", Diageo's colourful parrot). `CHARACTER_RULES` is what keeps the generated character on
+    # the cleared side of that line; it is not optional dressing.
+    video_character_motif: bool = True
+    # A photoreal, unsmiling, non-anthropomorphic animal. Separate flag because it fails differently:
+    # video models pull hard toward adorable, and a generated clip cannot be edited afterwards.
+    video_animal_motif: bool = False
+    # Proposed category-specific relaxations. Part D requires every one to preserve today's strict
+    # behavior until a human owner explicitly signs it off.
+    video_allow_adult_hands: bool = False
+    video_allow_professional_preparation_pours: bool = False
+    video_allow_synthetic_adults: bool = False
+    video_allow_bar_environments: bool = False
+    video_allow_craving_framing: bool = False
+    video_allow_real_person_spotlights: bool = False
     # A server-side directory, never accepted from an HTTP request. In local OpenAI mode the selected
     # product's SKU/Stock Code is resolved to <identifier>.(png|jpg|jpeg|webp) on demand.
     local_bottle_cutout_dir: str | None = None
@@ -180,7 +229,7 @@ class Settings(BaseSettings):
     # --- HTTP -------------------------------------------------------------
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "recipe_trusted_domains", mode="before")
     @classmethod
     def _split_csv(cls, value: Any) -> Any:
         if isinstance(value, str):

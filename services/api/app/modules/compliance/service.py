@@ -22,10 +22,77 @@ from app.modules.compliance.checker import (
     DraftContent,
     check_draft,
 )
+from app.modules.generation.enums import PostType
 from app.modules.generation.models import ComplianceStatus, PostDraft
+from app.modules.integrations.audio_qa import AudioQAReport
+from app.modules.integrations.motion_qa import MotionReport
 from app.modules.organizations.models import OrgSettings
 
 logger = logging.getLogger(__name__)
+
+
+def _video_motion(draft: PostDraft) -> tuple[MotionReport | None, int | None]:
+    """Rehydrate generation-time video QA without trusting malformed JSON.
+
+    The generator stores this measurement in `generation_meta.video`; the pure checker accepts a
+    `MotionReport`. Keeping the conversion here makes the persisted approval path enforce the same
+    rule as the unit-tested checker path.
+    """
+    video = (draft.generation_meta or {}).get("video")
+    if not isinstance(video, dict):
+        return None, None
+
+    raw_expected = video.get("expected_shots")
+    try:
+        expected_shots = int(raw_expected) if raw_expected is not None else None
+    except (TypeError, ValueError):
+        expected_shots = None
+    if expected_shots is not None and expected_shots < 1:
+        expected_shots = None
+
+    raw_motion = video.get("motion")
+    if not isinstance(raw_motion, dict):
+        return None, expected_shots
+    try:
+        report = MotionReport(
+            peak_luma_delta=float(raw_motion.get("peak_luma_delta", 0.0)),
+            mean_luma_delta=float(raw_motion.get("mean_luma_delta", 0.0)),
+            scene_cuts=int(raw_motion.get("scene_cuts", 0)),
+            frames=int(raw_motion.get("frames", 0)),
+            measured=bool(raw_motion.get("measured", False)),
+            error=str(raw_motion["error"])[:200] if raw_motion.get("error") else None,
+        )
+    except (TypeError, ValueError):
+        logger.warning("draft_has_invalid_video_motion", extra={"draft_id": str(draft.id)})
+        return None, expected_shots
+    return report, expected_shots
+
+
+def _video_audio(draft: PostDraft) -> AudioQAReport | None:
+    if draft.post_type not in {PostType.REEL, PostType.VIDEO}:
+        return None
+    video = (draft.generation_meta or {}).get("video")
+    raw = video.get("audio_qa") if isinstance(video, dict) else None
+    if not isinstance(raw, dict):
+        return AudioQAReport(False, False, True, None, None, False, False, None)
+    try:
+        return AudioQAReport(
+            present=bool(raw.get("present", False)),
+            intentional=bool(raw.get("intentional", False)),
+            measured=bool(raw.get("measured", False)),
+            integrated_lufs=float(raw["integrated_lufs"])
+            if raw.get("integrated_lufs") is not None
+            else None,
+            true_peak_db=float(raw["true_peak_db"])
+            if raw.get("true_peak_db") is not None
+            else None,
+            clipped=bool(raw.get("clipped", False)),
+            passed=bool(raw.get("passed", False)),
+            error=str(raw["error"])[:200] if raw.get("error") else None,
+        )
+    except (TypeError, ValueError):
+        logger.warning("draft_has_invalid_video_audio", extra={"draft_id": str(draft.id)})
+        return AudioQAReport(False, False, False, None, None, False, False, "invalid audio QA")
 
 
 async def load_config(session: AsyncSession, organization_id: uuid.UUID) -> ComplianceConfig:
@@ -64,6 +131,8 @@ async def build_content(session: AsyncSession, draft: PostDraft) -> DraftContent
             .all()
         )
 
+    motion, expected_shots = _video_motion(draft)
+    audio = _video_audio(draft)
     return DraftContent(
         caption=draft.caption or "",
         hashtags=[str(tag) for tag in (draft.hashtags or [])],
@@ -74,6 +143,9 @@ async def build_content(session: AsyncSession, draft: PostDraft) -> DraftContent
         attached_asset_count=len(draft.asset_ids or []),
         cleared_asset_count=cleared,
         needs_manual_asset=draft.needs_manual_asset,
+        motion=motion,
+        audio=audio,
+        expected_shots=expected_shots,
     )
 
 

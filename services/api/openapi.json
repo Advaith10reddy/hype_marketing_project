@@ -2479,6 +2479,16 @@
               }
             ],
             "title": "Theme Id"
+          },
+          "video_category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VideoCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -6404,6 +6414,18 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "VideoCategory": {
+        "enum": [
+          "generic_product",
+          "mixology_tutorial",
+          "asmr_sensory",
+          "food_occasion_pairing",
+          "tasting_educational",
+          "bartender_spotlight"
+        ],
+        "title": "VideoCategory",
+        "type": "string"
       },
       "WhatsWorkingResponse": {
         "properties": {

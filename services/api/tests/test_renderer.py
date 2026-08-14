@@ -396,6 +396,7 @@ class _IntegratingClient:
 
     def __init__(self) -> None:
         self.edit_prompt = ""
+        self.edit_prompts: list[str] = []
         self.generate_called = False
 
     async def plan_creative(self, prompt: str, **_: object) -> dict[str, object]:
@@ -409,6 +410,7 @@ class _IntegratingClient:
         self, prompt: str, *, image_bytes: bytes, image_content_type: str, size: str
     ) -> GeneratedMedia:
         self.edit_prompt = prompt
+        self.edit_prompts.append(prompt)
         return _png(size)
 
 
@@ -514,6 +516,31 @@ async def test_a_failed_integration_falls_back_to_the_compositor() -> None:
     assert result.metadata["generation_mode"] == "background_generation_exact_overlay"
     assert client.generate_called is True
     assert "unavailable" in result.metadata["layout"]["integration_error"]
+
+
+@pytest.mark.asyncio
+async def test_four_video_beats_render_as_clean_treatment_driven_keyframes() -> None:
+    client = _IntegratingClient()
+    renderer = OpenAISocialRenderer(client)  # type: ignore[arg-type]
+    request = _integrated_request()
+    request.extra["post_type"] = "video"
+    request.extra["video_beats"] = [
+        {
+            "shot": f"Distinct shot {index}",
+            "event": f"distinct event {index} reaches its final visual state",
+        }
+        for index in range(1, 5)
+    ]
+
+    frames = await renderer.render_frames(request, count=4)
+
+    assert len(frames) == 4
+    assert len(client.edit_prompts) == 4
+    assert "Distinct shot 4" in client.edit_prompts[3]
+    assert "distinct event 4" in client.edit_prompts[3]
+    assert all("PICTURE ONLY" in prompt for prompt in client.edit_prompts)
+    assert all("Raise The Moment" not in prompt for prompt in client.edit_prompts)
+    assert all(frame.metadata["generation_mode"] == "integrated_scene_clean" for frame in frames)
 
 
 def test_the_prompt_forbids_invented_product_claims_on_props() -> None:

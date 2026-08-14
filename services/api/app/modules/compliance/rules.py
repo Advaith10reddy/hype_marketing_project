@@ -283,6 +283,11 @@ RULE_NO_PRICE_IN_COPY = "no_price_in_copy"
 RULE_PURCHASE_PROMPT = "purchase_prompt_needs_age_gate"
 RULE_COPY_READS_AS_AI = "copy_reads_as_ai"
 RULE_ASSET_RIGHTS = "asset_rights_cleared"
+#: A video that does not move. The text rules and the asset check both pass on a frozen clip, so
+#: without this a still image with grain reaches a reviewer as a finished Reel.
+RULE_VIDEO_MOTION = "video_has_motion"
+#: A silent AAC stream is technically present but is not an intentional marketing audio layer.
+RULE_VIDEO_AUDIO = "video_audio_is_market_ready"
 RULE_PLATFORM_LIMITS = "platform_limits"
 RULE_TIKTOK = "platform_specific_tiktok"
 #: Phase 6 — a public reply is public content, so it gets its own length rule.

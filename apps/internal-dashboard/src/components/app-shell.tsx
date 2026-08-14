@@ -104,8 +104,11 @@ function ShellBody({
   const waiting = useQuery({
     queryKey: ["post-drafts", "nav-count"],
     queryFn: async ({ signal }) => {
-      const page = await api.listDrafts({ status: "in_review", limit: 50 }, signal);
-      return page.items.length;
+      const pages = await Promise.all([
+        api.listDrafts({ status: "pending_dev_review", limit: 50 }, signal),
+        api.listDrafts({ status: "pending_client_review", limit: 50 }, signal),
+      ]);
+      return pages.reduce((total, page) => total + page.items.length, 0);
     },
     staleTime: 30_000,
   }).data;

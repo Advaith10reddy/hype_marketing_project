@@ -15,6 +15,21 @@ ENV PYTHONUNBUFFERED=1 \
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /bin/
 
+# `python:*-slim` ships no fonts and no ffmpeg, and both are load-bearing for generated creative:
+#
+# * Fonts — the poster compositor asks for Segoe, Bahnschrift, Georgia, Arial, then DejaVu, and
+#   silently falls back to `ImageFont.load_default()` when it finds none. That fallback renders every
+#   archetype in one face, so the serif/sans pairing in `archetype_uses_serif` stops working and the
+#   image looks right on a developer's Windows box and wrong in production.
+# * ffmpeg — the video assembler shells out to it for keyframe moves, concatenation, and the motion
+#   QA measurement that gates a draft.
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y \
+        ffmpeg \
+        fonts-dejavu-core \
+        fonts-liberation2 \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Dependencies first: this layer only rebuilds when the lockfile changes. The application itself is not

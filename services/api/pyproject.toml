@@ -27,6 +27,8 @@ dependencies = [
     "python-multipart>=0.0.18",
     # Image dimensions and thumbnails for the asset library.
     "pillow>=11.0.0",
+    # Local-feature matching and frame sampling for product/label fidelity QA.
+    "opencv-python-headless>=4.10.0.84",
     # Media storage in deployed environments; imported lazily so local dev needs no credentials.
     "google-cloud-storage>=2.18.0",
 ]
@@ -38,6 +40,10 @@ dev = [
     "aiosqlite>=0.20.0",
     "ruff>=0.8.0",
     "mypy>=1.13.0",
+    # A bundled ffmpeg binary for video assembly. The container installs the real one with apt and
+    # never uses this. It is here because without it a developer's API silently falls back to
+    # single-clip generation — which looks exactly like the multi-shot pipeline not working.
+    "imageio-ffmpeg>=0.5.1",
 ]
 
 [build-system]

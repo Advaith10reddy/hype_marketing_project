@@ -716,6 +716,63 @@ async def test_auto_image_post_ranks_only_products_with_cutouts_for_local_evalua
     assert draft.generation_meta["creative"]["cutout_filename"] == "HAS-IMAGE.png"
 
 
+async def test_auto_video_post_uses_the_same_cutout_ready_candidate_pool(
+    session: AsyncSession,
+    organization: Organization,
+    org_settings: OrgSettings,
+    tmp_path: Path,
+) -> None:
+    """A video cannot enter keyframe assembly when decisioning picked an unavailable cutout."""
+    from PIL import Image
+
+    without_image = await make_product(
+        session,
+        organization.id,
+        sku="VIDEO-NO-IMAGE",
+        name="High Margin Video Without Image",
+        cost="1.00",
+        price="100.00",
+    )
+    with_image = await make_product(
+        session,
+        organization.id,
+        sku="VIDEO-HAS-IMAGE",
+        name="Video Bottle With Image",
+        cost="20.00",
+        price="30.00",
+    )
+    await add_snapshot(session, without_image, stock=300)
+    await add_snapshot(session, with_image, stock=20)
+
+    cutout_buffer = BytesIO()
+    Image.new("RGBA", (80, 220), (120, 30, 20, 255)).save(cutout_buffer, format="PNG")
+    (tmp_path / "VIDEO-HAS-IMAGE.png").write_bytes(cutout_buffer.getvalue())
+
+    class AvailableRenderer(CreativeRenderer):
+        name = "available-directed-renderer"
+
+        async def render(self, request) -> RenderedCreative:  # type: ignore[no-untyped-def]
+            raise AssertionError("draft creation must leave video rendering to the operator action")
+
+    draft = await create_draft(
+        session,
+        organization,
+        FakeLLMClient(),
+        DraftRequest(target_date=MONDAY, post_type=PostType.VIDEO),
+        renderer=AvailableRenderer(),
+        storage=LocalMediaStorage(tmp_path / "media", "http://cdn.test"),
+        bottle_cutout_dir=str(tmp_path),
+    )
+
+    run = (await session.execute(select(DecisionRun))).scalar_one()
+    assert draft.product_id == with_image.id
+    assert run.selected_product_id == with_image.id
+    assert run.candidates["media_eligibility_filter"] == {
+        "mode": "local_cutout_required",
+        "matched_products": 1,
+    }
+
+
 async def test_image_post_without_cutout_keeps_copy_and_marks_media_missing(
     session: AsyncSession,
     organization: Organization,
